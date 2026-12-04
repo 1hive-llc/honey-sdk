@@ -1,0 +1,27 @@
+import type { ChainId, HexAddress, PolicyCheck, TxPreview } from './schemas.js';
+export type TxPolicyContext = {
+    chainId: ChainId;
+    allowTestnetWrites?: boolean;
+    quoteCreatedAtMs?: number;
+    nowMs?: number;
+    quoteTtlMs?: number;
+    methodSelectorKnown?: boolean;
+    targetHasCode?: boolean;
+    unlimitedApproval?: boolean;
+    unlimitedApprovalConfirmed?: boolean;
+    signerMode?: 'safe' | 'walletconnect' | 'ledger' | 'dev-private-key' | 'keystore' | 'external-signer' | 'signer-daemon';
+    priceImpactBps?: number;
+    priceImpactHardCapBps?: number;
+    slippageBps?: number;
+    slippageHardCapBps?: number;
+    simulationStatus?: 'success' | 'revert' | 'not-run';
+    abiLockStatus?: 'match' | 'missing' | 'mismatch';
+    additionalAllowlistedTargets?: Iterable<HexAddress>;
+};
+export declare function isHexAddress(value: string): value is HexAddress;
+export declare function isMainnetChain(chainId: ChainId): boolean;
+export declare function isLocalForkChain(chainId: ChainId): boolean;
+export declare function shortAddress(address: HexAddress): string;
+export declare function detectLikelySecret(text: string): string[];
+export declare function evaluateTxPolicy(tx: Pick<TxPreview, 'chainId' | 'to' | 'simulation'>, context: TxPolicyContext): PolicyCheck[];
+export declare function hasFailedPolicy(checks: PolicyCheck[]): boolean;
