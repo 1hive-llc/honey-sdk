@@ -20,3 +20,5 @@ jobs:
       - run: npm pack --dry-run
       - run: npm audit --audit-level=high --omit=dev
       - run: npm run test:leaks
+        env:
+          LEAK_DENYLIST: ${{ secrets.LEAK_DENYLIST }}
