@@ -1,0 +1,374 @@
+{
+  "name": "@1hive/honey-sdk",
+  "version": "0.1.0",
+  "description": "Shared deployment verification, protocol reads and unsigned actions for Honey.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "dist",
+    "references/abi-locks",
+    "references/onehive-addresses.json"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm test",
+    "test:leaks": "node scripts/test-leaks.mjs"
+  },
+  "dependencies": {
+    "graphql-request": "7.4.0",
+    "viem": "2.58.10",
+    "zod": "4.6.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "6.0.3",
+    "vitest": "4.1.9"
+  },
+  "exports": {
+    "./abis/agreement": {
+      "types": "./dist/abis/agreement.d.ts",
+      "import": "./dist/abis/agreement.js"
+    },
+    "./abis/celesteCourt": {
+      "types": "./dist/abis/celesteCourt.d.ts",
+      "import": "./dist/abis/celesteCourt.js"
+    },
+    "./abis/celesteDisputeManager": {
+      "types": "./dist/abis/celesteDisputeManager.d.ts",
+      "import": "./dist/abis/celesteDisputeManager.js"
+    },
+    "./abis/celesteRegistry": {
+      "types": "./dist/abis/celesteRegistry.d.ts",
+      "import": "./dist/abis/celesteRegistry.js"
+    },
+    "./abis/celesteVoting": {
+      "types": "./dist/abis/celesteVoting.d.ts",
+      "import": "./dist/abis/celesteVoting.js"
+    },
+    "./abis/convictionVoting": {
+      "types": "./dist/abis/convictionVoting.d.ts",
+      "import": "./dist/abis/convictionVoting.js"
+    },
+    "./abis/disputableVoting.locked-placeholder": {
+      "types": "./dist/abis/disputableVoting.locked-placeholder.d.ts",
+      "import": "./dist/abis/disputableVoting.locked-placeholder.js"
+    },
+    "./abis/disputableVoting": {
+      "types": "./dist/abis/disputableVoting.d.ts",
+      "import": "./dist/abis/disputableVoting.js"
+    },
+    "./abis/erc20": {
+      "types": "./dist/abis/erc20.d.ts",
+      "import": "./dist/abis/erc20.js"
+    },
+    "./abis/honeyswap": {
+      "types": "./dist/abis/honeyswap.d.ts",
+      "import": "./dist/abis/honeyswap.js"
+    },
+    "./abis/uniswapV2Pair": {
+      "types": "./dist/abis/uniswapV2Pair.d.ts",
+      "import": "./dist/abis/uniswapV2Pair.js"
+    },
+    "./abis/uniswapV2Router02": {
+      "types": "./dist/abis/uniswapV2Router02.d.ts",
+      "import": "./dist/abis/uniswapV2Router02.js"
+    },
+    "./account": {
+      "types": "./dist/account.d.ts",
+      "import": "./dist/account.js"
+    },
+    "./addresses": {
+      "types": "./dist/addresses.d.ts",
+      "import": "./dist/addresses.js"
+    },
+    "./agreement-collateral-plan": {
+      "types": "./dist/agreement-collateral-plan.d.ts",
+      "import": "./dist/agreement-collateral-plan.js"
+    },
+    "./agreement": {
+      "types": "./dist/agreement.d.ts",
+      "import": "./dist/agreement.js"
+    },
+    "./amounts": {
+      "types": "./dist/amounts.d.ts",
+      "import": "./dist/amounts.js"
+    },
+    "./calculations": {
+      "types": "./dist/calculations.d.ts",
+      "import": "./dist/calculations.js"
+    },
+    "./check-reader": {
+      "types": "./dist/check-reader.d.ts",
+      "import": "./dist/check-reader.js"
+    },
+    "./check-receipt": {
+      "types": "./dist/check-receipt.d.ts",
+      "import": "./dist/check-receipt.js"
+    },
+    "./check-transaction": {
+      "types": "./dist/check-transaction.d.ts",
+      "import": "./dist/check-transaction.js"
+    },
+    "./conviction-math": {
+      "types": "./dist/conviction-math.d.ts",
+      "import": "./dist/conviction-math.js"
+    },
+    "./conviction": {
+      "types": "./dist/conviction.d.ts",
+      "import": "./dist/conviction.js"
+    },
+    "./deployments": {
+      "types": "./dist/deployments.d.ts",
+      "import": "./dist/deployments.js"
+    },
+    "./forecast": {
+      "types": "./dist/forecast.d.ts",
+      "import": "./dist/forecast.js"
+    },
+    "./format-amount": {
+      "types": "./dist/format-amount.d.ts",
+      "import": "./dist/format-amount.js"
+    },
+    "./identity-abis": {
+      "types": "./dist/identity-abis.d.ts",
+      "import": "./dist/identity-abis.js"
+    },
+    "./identity-status": {
+      "types": "./dist/identity-status.d.ts",
+      "import": "./dist/identity-status.js"
+    },
+    "./intents": {
+      "types": "./dist/intents.d.ts",
+      "import": "./dist/intents.js"
+    },
+    "./jury": {
+      "types": "./dist/jury.d.ts",
+      "import": "./dist/jury.js"
+    },
+    "./kleros-abis": {
+      "types": "./dist/kleros-abis.d.ts",
+      "import": "./dist/kleros-abis.js"
+    },
+    "./kleros-court/commands": {
+      "types": "./dist/kleros-court/commands.d.ts",
+      "import": "./dist/kleros-court/commands.js"
+    },
+    "./kleros-court/dispute": {
+      "types": "./dist/kleros-court/dispute.d.ts",
+      "import": "./dist/kleros-court/dispute.js"
+    },
+    "./kleros-court/preview": {
+      "types": "./dist/kleros-court/preview.d.ts",
+      "import": "./dist/kleros-court/preview.js"
+    },
+    "./kleros-court/run": {
+      "types": "./dist/kleros-court/run.d.ts",
+      "import": "./dist/kleros-court/run.js"
+    },
+    "./kleros-court/snapshot": {
+      "types": "./dist/kleros-court/snapshot.d.ts",
+      "import": "./dist/kleros-court/snapshot.js"
+    },
+    "./kleros-court/staking": {
+      "types": "./dist/kleros-court/staking.d.ts",
+      "import": "./dist/kleros-court/staking.js"
+    },
+    "./manifest": {
+      "types": "./dist/manifest.d.ts",
+      "import": "./dist/manifest.js"
+    },
+    "./onehive/addresses": {
+      "types": "./dist/onehive/addresses.d.ts",
+      "import": "./dist/onehive/addresses.js"
+    },
+    "./onehive/clients/chain": {
+      "types": "./dist/onehive/clients/chain.d.ts",
+      "import": "./dist/onehive/clients/chain.js"
+    },
+    "./onehive/clients/event-readback": {
+      "types": "./dist/onehive/clients/event-readback.d.ts",
+      "import": "./dist/onehive/clients/event-readback.js"
+    },
+    "./onehive/clients/garden": {
+      "types": "./dist/onehive/clients/garden.d.ts",
+      "import": "./dist/onehive/clients/garden.js"
+    },
+    "./onehive/clients/rpc-url": {
+      "types": "./dist/onehive/clients/rpc-url.d.ts",
+      "import": "./dist/onehive/clients/rpc-url.js"
+    },
+    "./onehive/clients/tx": {
+      "types": "./dist/onehive/clients/tx.d.ts",
+      "import": "./dist/onehive/clients/tx.js"
+    },
+    "./onehive/keystore-policy": {
+      "types": "./dist/onehive/keystore-policy.d.ts",
+      "import": "./dist/onehive/keystore-policy.js"
+    },
+    "./onehive/policy": {
+      "types": "./dist/onehive/policy.d.ts",
+      "import": "./dist/onehive/policy.js"
+    },
+    "./onehive/preview-intent": {
+      "types": "./dist/onehive/preview-intent.d.ts",
+      "import": "./dist/onehive/preview-intent.js"
+    },
+    "./onehive/schema-fields": {
+      "types": "./dist/onehive/schema-fields.d.ts",
+      "import": "./dist/onehive/schema-fields.js"
+    },
+    "./onehive/schemas": {
+      "types": "./dist/onehive/schemas.d.ts",
+      "import": "./dist/onehive/schemas.js"
+    },
+    "./onehive/shared-policy": {
+      "types": "./dist/onehive/shared-policy.d.ts",
+      "import": "./dist/onehive/shared-policy.js"
+    },
+    "./onehive/tools/agreement-court": {
+      "types": "./dist/onehive/tools/agreement-court.d.ts",
+      "import": "./dist/onehive/tools/agreement-court.js"
+    },
+    "./onehive/tools/agreement-staking": {
+      "types": "./dist/onehive/tools/agreement-staking.d.ts",
+      "import": "./dist/onehive/tools/agreement-staking.js"
+    },
+    "./onehive/tools/celeste": {
+      "types": "./dist/onehive/tools/celeste.d.ts",
+      "import": "./dist/onehive/tools/celeste.js"
+    },
+    "./onehive/tools/context": {
+      "types": "./dist/onehive/tools/context.d.ts",
+      "import": "./dist/onehive/tools/context.js"
+    },
+    "./onehive/tools/court": {
+      "types": "./dist/onehive/tools/court.d.ts",
+      "import": "./dist/onehive/tools/court.js"
+    },
+    "./onehive/tools/decision": {
+      "types": "./dist/onehive/tools/decision.d.ts",
+      "import": "./dist/onehive/tools/decision.js"
+    },
+    "./onehive/tools/governance": {
+      "types": "./dist/onehive/tools/governance.d.ts",
+      "import": "./dist/onehive/tools/governance.js"
+    },
+    "./onehive/tools/honey-proposals": {
+      "types": "./dist/onehive/tools/honey-proposals.d.ts",
+      "import": "./dist/onehive/tools/honey-proposals.js"
+    },
+    "./onehive/tools/honey": {
+      "types": "./dist/onehive/tools/honey.d.ts",
+      "import": "./dist/onehive/tools/honey.js"
+    },
+    "./onehive/tools/kleros": {
+      "types": "./dist/onehive/tools/kleros.d.ts",
+      "import": "./dist/onehive/tools/kleros.js"
+    },
+    "./onehive/tools/tx-preflight": {
+      "types": "./dist/onehive/tools/tx-preflight.d.ts",
+      "import": "./dist/onehive/tools/tx-preflight.js"
+    },
+    "./profiles": {
+      "types": "./dist/profiles.d.ts",
+      "import": "./dist/profiles.js"
+    },
+    "./test-dao-manifest": {
+      "types": "./dist/test-dao-manifest.d.ts",
+      "import": "./dist/test-dao-manifest.js"
+    },
+    "./token": {
+      "types": "./dist/token.d.ts",
+      "import": "./dist/token.js"
+    },
+    "./verified-human": {
+      "types": "./dist/verified-human.d.ts",
+      "import": "./dist/verified-human.js"
+    },
+    "./web/appeal-window": {
+      "types": "./dist/web/appeal-window.d.ts",
+      "import": "./dist/web/appeal-window.js"
+    },
+    "./web/case-actions": {
+      "types": "./dist/web/case-actions.d.ts",
+      "import": "./dist/web/case-actions.js"
+    },
+    "./web/challenge": {
+      "types": "./dist/web/challenge.d.ts",
+      "import": "./dist/web/challenge.js"
+    },
+    "./web/conviction-execute": {
+      "types": "./dist/web/conviction-execute.d.ts",
+      "import": "./dist/web/conviction-execute.js"
+    },
+    "./web/decision-preview": {
+      "types": "./dist/web/decision-preview.d.ts",
+      "import": "./dist/web/decision-preview.js"
+    },
+    "./web/escalation": {
+      "types": "./dist/web/escalation.d.ts",
+      "import": "./dist/web/escalation.js"
+    },
+    "./web/funding-plan": {
+      "types": "./dist/web/funding-plan.d.ts",
+      "import": "./dist/web/funding-plan.js"
+    },
+    "./web/identity-flow": {
+      "types": "./dist/web/identity-flow.d.ts",
+      "import": "./dist/web/identity-flow.js"
+    },
+    "./web/jury-timing": {
+      "types": "./dist/web/jury-timing.d.ts",
+      "import": "./dist/web/jury-timing.js"
+    },
+    "./web/jury": {
+      "types": "./dist/web/jury.d.ts",
+      "import": "./dist/web/jury.js"
+    },
+    "./web/keeper": {
+      "types": "./dist/web/keeper.d.ts",
+      "import": "./dist/web/keeper.js"
+    },
+    "./web/party-evidence": {
+      "types": "./dist/web/party-evidence.d.ts",
+      "import": "./dist/web/party-evidence.js"
+    },
+    "./web/profile": {
+      "types": "./dist/web/profile.d.ts",
+      "import": "./dist/web/profile.js"
+    },
+    "./web/public-reference": {
+      "types": "./dist/web/public-reference.d.ts",
+      "import": "./dist/web/public-reference.js"
+    },
+    "./web/settlement": {
+      "types": "./dist/web/settlement.d.ts",
+      "import": "./dist/web/settlement.js"
+    },
+    "./web/shared-policy": {
+      "types": "./dist/web/shared-policy.d.ts",
+      "import": "./dist/web/shared-policy.js"
+    },
+    "./web/stake-allowance": {
+      "types": "./dist/web/stake-allowance.d.ts",
+      "import": "./dist/web/stake-allowance.js"
+    },
+    "./web/stake": {
+      "types": "./dist/web/stake.d.ts",
+      "import": "./dist/web/stake.js"
+    },
+    "./web/subgraph": {
+      "types": "./dist/web/subgraph.d.ts",
+      "import": "./dist/web/subgraph.js"
+    },
+    "./web/vote-policy": {
+      "types": "./dist/web/vote-policy.d.ts",
+      "import": "./dist/web/vote-policy.js"
+    }
+  }
+}

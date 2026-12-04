@@ -1,0 +1,33 @@
+# Contributing to Honey SDK
+
+## Honey standards
+
+Follow layer 1 [Principles](https://github.com/1hive-llc/honey-standards/blob/main/principles.md) and layer 2 [Protocol layer](https://github.com/1hive-llc/honey-standards/blob/main/protocol-layer.md). Use the [Honey glossary](https://github.com/1hive-llc/honey-standards/blob/main/glossary.md) for shared reasons and next steps. Layer 3 applies in consumers. Check changes that affect a surface against the [web](https://github.com/1hive-llc/honey-standards/blob/main/guides/web-app.md), [CLI](https://github.com/1hive-llc/honey-standards/blob/main/guides/cli.md), [signer](https://github.com/1hive-llc/honey-standards/blob/main/guides/signer-and-agents.md) or [indexer](https://github.com/1hive-llc/honey-standards/blob/main/guides/indexer.md) guide. This guide supplies layer 4.
+
+## Local rules
+
+- Keep one implementation of deployment validation, reads, action building, policy, simulation and receipt verification. Use explicit transport and deployment inputs. The app and CLI consume only declared package exports.
+- Derive ABI changes from a pinned `honey-protocol` source release and update selector locks with provenance. Changing an action, policy rule or error code requires a changelog entry.
+- Keep signing keys, live deployment inputs and recorded private data out of the package and test suite. Use synthetic fixtures for routine checks. Keep upstream notices with vendored materials.
+
+## Set up and run checks
+
+Use Node.js 22+ and npm.
+
+```sh
+npm ci
+npm run check
+npm run build
+npm pack --dry-run
+npm run test:leaks
+```
+
+Run the package smoke check against the built package in a clean consumer checkout before tagging. For ABI changes, follow the README to generate the pinned contract artefacts and run selector and ABI parity checks. Routine checks use no live RPC or signing.
+
+## Propose a change
+
+Open a pull request that names the action, reader or interface affected. Describe observable changes, fail-closed behaviour, test results and affected consumers. For breaking changes, include migration notes and propose the version increment. Link the contract release for ABI or selector changes.
+
+## Security reporting
+
+Use the private channel in [SECURITY.md](SECURITY.md). Include the affected package version, interface and synthetic reproduction. Keep secrets and sensitive evidence out of public issues and pull requests.

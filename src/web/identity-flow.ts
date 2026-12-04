@@ -1,0 +1,90 @@
+import { decodeFunctionResult, encodeFunctionData, getAddress, parseAbi, type Address, type Hex } from 'viem';
+import { erc20Abi } from '../abis/erc20.js';
+import { QueryFailure, type Profile } from './profile.js';
+import type { StakeDeps } from './stake.js';
+
+const registryAbi = parseAbi([
+  'function stakeRegistry() view returns (address)',
+  'function latestApplicationOf(address) view returns (uint256)',
+  'function isVerified(address) view returns (bool)',
+  'function applications(uint256) view returns (address account, address applicant, bytes32 evidenceHash, uint64 submittedAt, uint64 challengeDeadline, uint8 status, address challenger, address defender, uint64 responseDeadline, bytes32 challengeEvidenceHash, bytes32 responseEvidenceHash, uint256 disputeId)',
+  'function arbitrator() view returns (address)',
+  'function activeMemberChallengeOf(address) view returns (uint256)',
+  'function memberChallenges(uint256) view returns (address member, address challenger, address defender, bytes32 evidenceHash, bytes32 responseEvidenceHash, uint64 challengedAt, uint64 responseDeadline, uint8 status, uint256 disputeId)',
+  'function applicationBond() view returns (uint256)',
+  'function challengeBond() view returns (uint256)',
+  'function responseBond() view returns (uint256)',
+  'function challengeDuration() view returns (uint64)',
+  'function responseDuration() view returns (uint64)',
+  'function applyForVerification(bytes32 evidenceHash)',
+  'function finalizeApplication(uint256 applicationId)',
+  'function challengeApplication(uint256 applicationId, bytes32 evidenceHash)',
+  'function defendApplication(uint256 applicationId, bytes32 evidenceHash)',
+  'function challengeMember(address member, bytes32 evidenceHash)',
+  'function defendMember(uint256 challengeId, bytes32 evidenceHash)',
+  'function claimApplicationDefault(uint256 applicationId)',
+  'function claimMemberChallengeDefault(uint256 challengeId)',
+  'function resolveApplication(uint256 applicationId)',
+  'function resolveMemberChallenge(uint256 challengeId)'
+]);
+const arbitratorAbi = parseAbi(['function feeToken() view returns (address)', 'function arbitrationCost() view returns (uint256)', 'function getRuling(uint256) view returns (bool,uint256)', 'function disputes(uint256) view returns (uint256 klerosDisputeId, bool openRuled, uint256 openRuling, uint64 openRuledAt)']);
+const ledgerAbi = parseAbi(['function stakeToken() view returns (address)', 'function withdrawableBalanceOf(address) view returns (uint256)', 'function deposit(uint256 amount)']);
+export type IdentityAction = 'approve' | 'deposit' | 'fund-fee' | 'apply' | 'finalize' | 'challenge-application' | 'defend-application' | 'challenge-member' | 'defend-member' | 'resolve-application' | 'resolve-member' | 'default-application' | 'default-member';
+export type IdentityFlow = { account: Address; action?: IdentityAction; blockHash?: string | undefined; id?: string; member?: Address; evidenceHash?: Hex; amount?: string; fundingAmount?: string | undefined };
+
+export async function identityFlow(p: Profile, input: IdentityFlow, rpc: StakeDeps) {
+  if (!p.identityRegistry || !p.jurySimulation || (p.chainId !== 31337 && !p.verifiedTestDao)) throw new QueryFailure('identity-not-ready');
+  if (await rpc.chain() !== p.chainId) throw new QueryFailure('wrong-chain');
+  const { hash, number, timestamp } = await rpc.block();
+  if (!hash || number === null) throw new QueryFailure('unavailable');
+  const account = getAddress(input.account), registry = getAddress(p.identityRegistry);
+  async function read(abi: typeof registryAbi | typeof ledgerAbi | typeof arbitratorAbi | typeof erc20Abi, to: Address, functionName: string, args: readonly unknown[] = []) {
+    const data = encodeFunctionData({ abi, functionName, args } as never);
+    return decodeFunctionResult({ abi, functionName, data: await rpc.call({to, data}, hash!) } as never) as any;
+  }
+  const ledger = getAddress(await read(registryAbi, registry, 'stakeRegistry'));
+  const [arbitratorAddress, token, applicationBond, challengeBond, responseBond, challengeDuration, responseDuration, available] = await Promise.all([
+    read(registryAbi, registry, 'arbitrator'), read(ledgerAbi, ledger, 'stakeToken'), read(registryAbi, registry, 'applicationBond'), read(registryAbi, registry, 'challengeBond'),
+    read(registryAbi, registry, 'responseBond'), read(registryAbi, registry, 'challengeDuration'), read(registryAbi, registry, 'responseDuration'),
+    read(ledgerAbi, ledger, 'withdrawableBalanceOf', [account])
+  ]);
+  if (getAddress(token) !== getAddress(p.honey)) throw new QueryFailure('identity-not-ready');
+  const [symbol, decimals] = await Promise.all([read(erc20Abi, p.honey, 'symbol'), read(erc20Abi, p.honey, 'decimals')]);
+  if (typeof symbol !== 'string' || !/^[a-zA-Z0-9._-]{1,16}$/.test(symbol) || Number(decimals) !== 18) throw new QueryFailure('identity-not-ready');
+  const arbitrator = getAddress(arbitratorAddress);
+  const [feeToken, feeCost, feeBalance, balance, allowance] = await Promise.all([read(arbitratorAbi, arbitrator, 'feeToken'), read(arbitratorAbi, arbitrator, 'arbitrationCost'), read(erc20Abi, p.honey, 'balanceOf', [arbitrator]), read(erc20Abi, p.honey, 'balanceOf', [account]), read(erc20Abi, p.honey, 'allowance', [account, ledger])]);
+  if (getAddress(feeToken) !== getAddress(p.honey)) throw new QueryFailure('identity-not-ready');
+  const member = getAddress(input.member ?? account);
+  const [activeChallenge, applicationId, verified] = await Promise.all([read(registryAbi, registry, 'activeMemberChallengeOf', [member]), read(registryAbi, registry, 'latestApplicationOf', [member]), read(registryAbi, registry, 'isVerified', [member])]);
+  const application = applicationId > 0n ? await read(registryAbi, registry, 'applications', [applicationId]) : null;
+  const applicationRuling = application && Number(application[5]) === 2 && application[7] !== '0x0000000000000000000000000000000000000000' ? await read(arbitratorAbi, arbitrator, 'getRuling', [application[11]]) : null;
+  const memberChallenge = activeChallenge > 0n ? await read(registryAbi, registry, 'memberChallenges', [activeChallenge]) : null;
+  const disputeLink = memberChallenge && Number(memberChallenge[7]) === 2 ? await read(arbitratorAbi, arbitrator, 'disputes', [memberChallenge[8]]) : null;
+  const memberRuling = memberChallenge && Number(memberChallenge[7]) === 2 ? await read(arbitratorAbi, arbitrator, 'getRuling', [memberChallenge[8]]) : null;
+  const quote = { account, registry, ledger, member, verified, token: {symbol, decimals: Number(decimals)}, application: application ? {id:String(applicationId), status:Number(application[5]), challengeDeadline:String(application[4]), responseDeadline:String(application[8]), challenger:application[6], defender:application[7], rulingReady:applicationRuling ? applicationRuling[0] && (applicationRuling[1] === 1n || applicationRuling[1] === 2n) : false} : null, memberChallenge: memberChallenge ? {id:String(activeChallenge), responseDeadline:String(memberChallenge[6]), status:Number(memberChallenge[7]), challenger:memberChallenge[1], defender:memberChallenge[2], rulingReady:memberRuling ? memberRuling[0] && (memberRuling[1] === 1n || memberRuling[1] === 2n) : false, disputeId:disputeLink ? String(disputeLink[0]) : null} : null, arbitrator, feeCost: String(feeCost), feeBalance: String(feeBalance), blockHash: hash, block: String(number), timestamp: String(timestamp), applicationBond: String(applicationBond), challengeBond: String(challengeBond), responseBond: String(responseBond), challengeDuration: String(challengeDuration), responseDuration: String(responseDuration), available: String(available), balance: String(balance), allowance: String(allowance) };
+  if (!input.action) return quote;
+  const evidence = input.evidenceHash;
+  const id = input.id === undefined ? undefined : BigInt(input.id);
+  let to: Address = registry, data: Hex;
+  switch (input.action) {
+    case 'approve':
+      to = p.honey; data = encodeFunctionData({abi: erc20Abi, functionName:'approve', args:[ledger, BigInt(input.amount!)]}); break;
+    case 'fund-fee':
+      if (BigInt(input.amount!) !== BigInt(feeCost) - BigInt(feeBalance) || BigInt(feeCost) <= BigInt(feeBalance)) throw new QueryFailure('identity-not-ready');
+      to = p.honey; data = encodeFunctionData({abi: erc20Abi, functionName:'transfer', args:[arbitrator, BigInt(input.amount!)]}); break;
+    case 'deposit':
+      to = ledger; data = encodeFunctionData({abi: ledgerAbi, functionName:'deposit', args:[BigInt(input.amount!)]}); break;
+    case 'apply': data = encodeFunctionData({abi: registryAbi, functionName:'applyForVerification', args:[evidence!]}); break;
+    case 'finalize': data = encodeFunctionData({abi: registryAbi, functionName:'finalizeApplication', args:[id!]}); break;
+    case 'challenge-application': data = encodeFunctionData({abi: registryAbi, functionName:'challengeApplication', args:[id!, evidence!]}); break;
+    case 'defend-application': data = encodeFunctionData({abi: registryAbi, functionName:'defendApplication', args:[id!, evidence!]}); break;
+    case 'challenge-member': data = encodeFunctionData({abi: registryAbi, functionName:'challengeMember', args:[getAddress(input.member!), evidence!]}); break;
+    case 'defend-member': data = encodeFunctionData({abi: registryAbi, functionName:'defendMember', args:[id!, evidence!]}); break;
+    case 'default-application': data = encodeFunctionData({abi: registryAbi, functionName:'claimApplicationDefault', args:[id!]}); break;
+    case 'default-member': data = encodeFunctionData({abi: registryAbi, functionName:'claimMemberChallengeDefault', args:[id!]}); break;
+    case 'resolve-application': data = encodeFunctionData({abi: registryAbi, functionName:'resolveApplication', args:[id!]}); break;
+    case 'resolve-member': data = encodeFunctionData({abi: registryAbi, functionName:'resolveMemberChallenge', args:[id!]}); break;
+  }
+  try { await rpc.call({from:account,to,data}, hash); } catch { throw new QueryFailure('identity-not-ready'); }
+  return {...quote, tx: {chainId:p.chainId, from:account, to, data, value:'0'}, submitted:false};
+}

@@ -1,0 +1,81 @@
+import { describe, expect, it } from 'vitest';
+import { indexedProposal } from '../../src/web/subgraph.js';
+const addr='0x1111111111111111111111111111111111111111';
+const record={title:'Synthetic proposal',link:'0x68747470733a2f2f6578616d706c652e6f7267',creator:addr,requestedAmount:'42',stable:false,beneficiary:addr,actionId:'3',createdAt:'1700000000'};
+function reply(number:number, errors=false, proposal: unknown=record) {return (async()=>Response.json({data:{_meta:{block:{number},hasIndexingErrors:errors},proposal}})) as typeof fetch;}
+describe('subgraph proposal metadata',()=>{
+ it('returns a healthy recent record',async()=>{expect(await indexedProposal('http://127.0.0.1:1',2n,100n,reply(95))).toMatchObject({title:'Synthetic proposal',link:'https://example.org',amount:42n,actionId:3n});});
+ it('falls back until a confirmed receipt block is indexed',async()=>{expect(await indexedProposal('http://127.0.0.1:1',2n,100n,reply(99),100n)).toBeNull();expect(await indexedProposal('http://127.0.0.1:1',2n,100n,reply(100),100n)).not.toBeNull();});
+ it('rejects lag, future blocks and indexing errors',async()=>{for(const response of [reply(87),reply(101),reply(100,true)]) expect(await indexedProposal('http://127.0.0.1:1',2n,100n,response)).toBeNull();});
+ it('rejects missing or malformed records and failures',async()=>{for(const response of [reply(100,false,null),reply(100,false,{...record,requestedAmount:'bad'}), (async()=>{throw Error('offline')}) as typeof fetch]) expect(await indexedProposal('http://127.0.0.1:1',2n,100n,response)).toBeNull();});
+});
+
+import { indexStatus } from '../../src/web/subgraph.js';
+describe('index freshness',()=>{
+ const now=1700000100000;
+ const meta=(number:number,timestamp:number,errors=false)=>(async()=>Response.json({data:{_meta:{block:{number,timestamp},hasIndexingErrors:errors}}})) as typeof fetch;
+ it('shows age only when more than twelve blocks behind',async()=>{expect(await indexStatus('http://127.0.0.1:1',100n,meta(88,1700000000),now)).toEqual({lagSeconds:null,errors:false});expect(await indexStatus('http://127.0.0.1:1',100n,meta(87,1700000000),now)).toEqual({lagSeconds:100,errors:false});});
+ it('distinguishes errors and rejects invalid or unavailable metadata',async()=>{expect(await indexStatus('http://127.0.0.1:1',100n,meta(99,1700000000,true),now)).toEqual({lagSeconds:null,errors:true});expect(await indexStatus('http://127.0.0.1:1',100n,meta(101,1700000000),now)).toBeNull();expect(await indexStatus('http://127.0.0.1:1',100n,(async()=>{throw Error()}) as typeof fetch,now)).toBeNull();});
+});
+
+import { indexedSupport } from '../../src/web/subgraph.js';
+describe('indexed support',()=>{
+ const expected={convictionVoting:addr,decisionVoting:addr,agreement:addr,honey:addr};
+ const res=(deployment=expected,number=99)=>(async()=>Response.json({data:{_meta:{block:{number},hasIndexingErrors:false},deployment,proposalSupports:[{amount:'5',proposal:{id:'2'}},{amount:'7',proposal:{id:'3'}}]}})) as typeof fetch;
+ it('sums per-member support from a current, matching deployment',async()=>expect(await indexedSupport('http://127.0.0.1:1',addr,100n,expected,res())).toEqual({totalStakeRaw:'12',proposals:[{proposalId:'2',stakeRaw:'5'},{proposalId:'3',stakeRaw:'7'}]}));
+ it('falls back for stale or different deployments',async()=>{expect(await indexedSupport('http://127.0.0.1:1',addr,100n,expected,res(expected,80))).toBeNull();expect(await indexedSupport('http://127.0.0.1:1',addr,100n,expected,res({...expected,honey:'0x2222222222222222222222222222222222222222'}))).toBeNull();});
+});
+
+import { indexedProposalPage } from '../../src/web/subgraph.js';
+describe('indexed proposal lists',()=>{
+ const expected={convictionVoting:addr,decisionVoting:addr,agreement:addr,honey:addr};
+ const response=(block:number, rows:unknown[])=>(async()=>Response.json({data:{_meta:{block:{number:block},hasIndexingErrors:false},deployment:expected,proposals:rows}})) as typeof fetch;
+ it('returns titles and links from a fresh matching index',async()=>{const result=await indexedProposalPage('http://127.0.0.1:1',100n,expected,1,response(99,[{id:'2',title:'Synthetic',link:'0x68747470733a2f2f6578616d706c652e6f7267',status:'Active'}]));expect(result?.rows).toEqual([{kind:'proposals',id:'2',title:'Synthetic',link:'https://example.org',state:'Active'}]);});
+ it('falls back on stale or malformed list data',async()=>{expect(await indexedProposalPage('http://127.0.0.1:1',100n,expected,1,response(80,[]))).toBeNull();expect(await indexedProposalPage('http://127.0.0.1:1',100n,expected,1,response(99,[{id:'not-an-id'}]))).toBeNull();});
+});
+
+import { indexedDecision } from '../../src/web/subgraph.js';
+describe('indexed Decision metadata',()=>{
+ const expected={convictionVoting:addr,decisionVoting:addr,agreement:addr,honey:addr};
+ const response=(number:number,decision:unknown)=>(async()=>Response.json({data:{_meta:{block:{number},hasIndexingErrors:false},deployment:expected,decision}})) as typeof fetch;
+ it('returns current creation and execution history',async()=>{const d={creator:addr,context:'0x1234',executionScript:'0xabcd',executedAt:'1700000000'};expect(await indexedDecision('http://127.0.0.1:1',1n,100n,expected,response(99,d))).toMatchObject({...d,executedAt:1700000000n});});
+ it('falls back for stale or malformed data',async()=>{expect(await indexedDecision('http://127.0.0.1:1',1n,100n,expected,response(70,{}))).toBeNull();expect(await indexedDecision('http://127.0.0.1:1',1n,100n,expected,response(99,{creator:addr,context:'bad'}))).toBeNull();});
+});
+
+import { indexedSupportHistory } from '../../src/web/subgraph.js';
+describe('indexed support history',()=>{
+ const expected={convictionVoting:addr,decisionVoting:addr,agreement:addr,honey:addr};
+ const response=(events:unknown[])=>(async()=>Response.json({data:{_meta:{block:{number:100},hasIndexingErrors:false},deployment:expected,supportEvents:events}})) as typeof fetch;
+ it('returns ordered event inputs for reconciliation',async()=>{const events=[{member:addr,amount:'5',direction:'Added',blockNumber:'7',logIndex:'1'}];expect(await indexedSupportHistory('http://127.0.0.1:1',2n,1n,100n,100n,expected,response(events))).toEqual([{account:addr,proposalId:2n,amount:5n,added:true,blockNumber:7n,logIndex:1}]);});
+ it('rejects incomplete or malformed histories',async()=>{expect(await indexedSupportHistory('http://127.0.0.1:1',2n,1n,100n,100n,expected,response(Array(1000).fill({})))).toBeNull();expect(await indexedSupportHistory('http://127.0.0.1:1',2n,1n,100n,100n,expected,response([{member:addr,amount:'5',direction:'Added',blockNumber:'101',logIndex:'1'}]))).toBeNull();});
+});
+
+import { indexedCaseCandidates } from '../../src/web/subgraph.js';
+describe('indexed Dispute candidates',()=>{
+ const expected={convictionVoting:addr,decisionVoting:'0x2222222222222222222222222222222222222222',agreement:addr,honey:addr};
+ const response=(challenges:unknown[])=>(async()=>Response.json({data:{_meta:{block:{number:100},hasIndexingErrors:false},deployment:expected,challenges,proposalActions:[{id:'4',proposal:{id:'2',title:'Synthetic'}}]}})) as typeof fetch;
+ it('uses indexed proposal challenges',async()=>expect(await indexedCaseCandidates('http://127.0.0.1:1',100n,expected,1,response([{actionId:'4',app:addr}]))).toMatchObject({items:[{kind:'proposals',id:'2',title:'Synthetic'}]}));
+ it('falls back if an action is missing or belongs to Decisions',async()=>{expect(await indexedCaseCandidates('http://127.0.0.1:1',100n,expected,1,response([{actionId:'9',app:addr}]))).toBeNull();expect(await indexedCaseCandidates('http://127.0.0.1:1',100n,expected,1,response([{actionId:'4',app:expected.decisionVoting}]))).toBeNull();});
+});
+
+it('rejects a recent index from a different fork',async()=>{
+ const hash='0x'+'aa'.repeat(32), response=(async()=>Response.json({data:{_meta:{block:{number:100,hash},hasIndexingErrors:false},proposal:record}})) as typeof fetch;
+ expect(await indexedProposal('http://127.0.0.1:1',2n,100n,response,0n,undefined,async()=>false)).toBeNull();
+ expect(await indexedProposal('http://127.0.0.1:1',2n,100n,response,0n,undefined,async()=>true)).not.toBeNull();
+});
+
+import { indexedAccountProposals } from '../../src/web/subgraph.js';
+describe('indexed account proposals',()=>{
+ const expected={convictionVoting:addr,decisionVoting:addr,agreement:addr,honey:addr};
+ const response=(block:number)=>(async()=>Response.json({data:{_meta:{block:{number:block},hasIndexingErrors:false},deployment:expected,proposals:[{id:'3',title:'Mine',status:'Active'}]}})) as typeof fetch;
+ it('returns the member page from a fresh index',async()=>expect(await indexedAccountProposals('http://127.0.0.1:1',addr,100n,expected,1,response(100))).toEqual({rows:[{kind:'proposals',id:'3',title:'Mine',state:'Active'}],hasNext:false,unreadable:0}));
+ it('falls back while a confirmed receipt is not indexed',async()=>expect(await indexedAccountProposals('http://127.0.0.1:1',addr,100n,expected,1,response(99),100n)).toBeNull());
+});
+
+import { indexedChallengeEvents } from '../../src/web/subgraph.js';
+describe('indexed challenge history',()=>{
+ const expected={convictionVoting:addr,decisionVoting:addr,agreement:addr,honey:addr};
+ const response=(entries:unknown[])=>(async()=>Response.json({data:{_meta:{block:{number:100},hasIndexingErrors:false},deployment:expected,challenges:entries}})) as typeof fetch;
+ it('returns bounded events for on-chain reconciliation',async()=>expect(await indexedChallengeEvents('http://127.0.0.1:1',1n,100n,100n,expected,response([{id:'3',actionId:'2',blockNumber:'50',logIndex:'1'}]))).toEqual([{actionId:2n,challengeId:3n,blockNumber:50n,logIndex:1}]));
+ it('falls back on malformed or incomplete event pages',async()=>expect(await indexedChallengeEvents('http://127.0.0.1:1',1n,100n,100n,expected,response(Array(1000).fill({})))).toBeNull());
+});
