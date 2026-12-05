@@ -17,7 +17,8 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "check": "npm run typecheck && npm test",
-    "test:leaks": "node scripts/test-leaks.mjs"
+    "test:leaks": "node scripts/test-leaks.mjs",
+    "prepare": "node scripts/install-hooks.mjs"
   },
   "dependencies": {
     "graphql-request": "7.4.0",
