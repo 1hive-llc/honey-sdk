@@ -1,0 +1,70 @@
+import { type ChainClient } from '../clients/chain.js';
+import { type ChainId, type HexAddress, type OneHiveToolResult, type TxPreview } from '../schemas.js';
+type Exact = 'input' | 'output';
+type Side = 'buy' | 'sell';
+type QuotePayload = {
+    version: 1;
+    chainId: ChainId;
+    side: Side;
+    exact: Exact;
+    amount: string;
+    path: HexAddress[];
+    amountIn: string;
+    estimatedAmountOut: string;
+    minimumAmountOut?: string;
+    maximumAmountIn?: string;
+    slippageBps: number;
+    priceImpactBps?: number;
+    quoteCreatedAt: string;
+    quoteExpiresAt: string;
+};
+export type HoneyQuoteInput = {
+    side: Side;
+    exact: Exact;
+    amount: string;
+    inputToken?: HexAddress;
+    outputToken?: HexAddress;
+    path?: HexAddress[];
+    slippageBps?: number;
+    recipient?: HexAddress;
+    chainId?: ChainId;
+};
+export type HoneyQuoteOutput = {
+    quoteId: string;
+    side: Side;
+    exact: Exact;
+    path: HexAddress[];
+    amountIn?: string;
+    estimatedAmountOut?: string;
+    minimumAmountOut?: string;
+    maximumAmountIn?: string;
+    slippageBps: number;
+    priceImpactBps?: number;
+    quoteCreatedAt: string;
+    quoteExpiresAt: string;
+};
+export type HoneyApproveTxInput = {
+    token: HexAddress;
+    spender?: HexAddress;
+    amount: string;
+    unlimited?: boolean;
+    unlimitedApprovalConfirmed?: boolean;
+    from?: HexAddress;
+    chainId?: ChainId;
+};
+export type HoneySwapTxInput = HoneyQuoteInput & {
+    slippageBps: number;
+    recipient: HexAddress;
+    deadlineMinutes?: number;
+    quoteId?: string;
+    from?: HexAddress;
+};
+export type HoneyDeps = {
+    client?: ChainClient;
+    nowMs?: number;
+};
+export declare function decodeHoneyQuoteId(quoteId: string): QuotePayload;
+export declare function buildHoneyQuote(input: HoneyQuoteInput, deps?: HoneyDeps): Promise<OneHiveToolResult<HoneyQuoteOutput>>;
+export declare function buildHoneyApprovalPreview(input: HoneyApproveTxInput, deps?: HoneyDeps): Promise<OneHiveToolResult<TxPreview>>;
+export declare function buildHoneySwapPreview(input: HoneySwapTxInput, deps?: HoneyDeps): Promise<OneHiveToolResult<TxPreview>>;
+export {};

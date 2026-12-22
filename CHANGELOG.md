@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - Identity bond grants and web receipt checks verify the registry implementation when pinned. The web action uses the shared intent builder and refuses unlimited grants even if the configured bond is the maximum uint256.
 - Added the `identity.approveManager` action: `StakeRegistry.approveManager(IDENTITY_BOND, IdentityRegistry, applicationBond)`, derived from honey-protocol `e4601d2795549edfefb75473452025e182ddb4e8` `abi/v0.2.0/StakeRegistry.json` (selectors `0xe7768c49`, `0x8b522725`, `0xadbcdcf7`). It grants a permission, not a payment; the total deposit is unchanged.

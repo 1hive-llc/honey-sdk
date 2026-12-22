@@ -1,6 +1,6 @@
 {
   "name": "@1hive/honey-sdk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Shared deployment verification, protocol reads and unsigned actions for Honey.",
   "license": "MIT",
   "type": "module",

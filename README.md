@@ -14,7 +14,7 @@ Honey SDK provides the shared deployment checks, chain and index reads, ABI frag
 Use Node.js 22 or later for Node consumers. Pin a release tag with compiled exports and commit the resolved lockfile.
 
 ```sh
-npm install 'git+https://github.com/1hive-llc/honey-sdk.git#v0.1.0'
+npm install 'git+https://github.com/1hive-llc/honey-sdk.git#v0.2.0'
 ```
 
 A source checkout builds with `npm ci` and `npm run build`. Create Git release tags from a release-only commit containing the generated `dist/` tree so consumers can install with lifecycle scripts disabled.
