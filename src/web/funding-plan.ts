@@ -27,18 +27,25 @@ export async function checkFundingPlan(client:PublicClient, deployment:Deploymen
     }
     steps.push({intent:fundingIntent});
     deposit = fundingIntent;
-  } else if (intent.kind === 'identity.deposit' && application !== undefined) {
+  } else if ((intent.kind === 'identity.deposit' || intent.kind === 'identity.approveManager') && application !== undefined) {
     steps.push({intent});
-    deposit = intent;
+    if (intent.kind === 'identity.deposit') deposit = intent;
   } else throw Error('Unsupported funding sequence.');
   if (application !== undefined) {
     validateIntent(application);
-    if (deposit?.kind !== 'identity.deposit' || application.kind !== 'identity.apply') throw Error('Expected a verification application after its deposit.');
-    const [bond,available] = await Promise.all([
+    if ((deposit?.kind !== 'identity.deposit' && intent.kind !== 'identity.approveManager') || application.kind !== 'identity.apply') throw Error('Expected a verification application after its deposit.');
+    const [bond,available,permission] = await Promise.all([
       client.readContract({address:deployment.contracts.IdentityRegistry!.address,abi:bondAbi,functionName:'applicationBond',blockNumber:block.number}),
-      client.readContract({address:deployment.contracts.IdentityStakeRegistry!.address,abi:bondAbi,functionName:'withdrawableBalanceOf',args:[from],blockNumber:block.number})
+      client.readContract({address:deployment.contracts.IdentityStakeRegistry!.address,abi:bondAbi,functionName:'withdrawableBalanceOf',args:[from],blockNumber:block.number}),
+      reader.identityManagerAllowance ? reader.identityManagerAllowance(from,block.number) : Promise.reject(Error('Identity bond manager is unavailable.'))
     ]);
-    if (bond - available !== BigInt(deposit.amount)) throw Error('The required verification deposit changed.');
+    if (permission.bond !== bond) throw Error('The required verification deposit changed.');
+    if (deposit?.kind === 'identity.deposit' ? bond - available !== BigInt(deposit.amount) : available < bond) throw Error('The required verification deposit changed.');
+    // The registry locks the bond through StakeRegistry.allocate, which spends a per-context
+    // manager permission. Grant exactly the bond (not the shortfall, never unlimited) only when missing.
+    if (intent.kind === 'identity.approveManager') {
+      if (BigInt((intent as {amount:string}).amount) !== bond || permission.allowance >= bond) throw Error('The required bond permission changed.');
+    } else if (permission.allowance < bond) steps.push({intent:{kind:'identity.approveManager',amount:String(bond)}});
     steps.push({intent:application});
   }
   for (const step of steps) {
