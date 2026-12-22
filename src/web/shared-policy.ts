@@ -186,7 +186,7 @@ export async function checkWebReceipt({ client, deployment }: DeploymentBinding,
   const { buildIntent } = await import('../intents.js');
   const fundingKind = fundingIntent && typeof fundingIntent === 'object' && 'kind' in fundingIntent ? fundingIntent.kind : undefined;
   const legacySpender = fundingKind === 'legacyKeeper.stake' ? deployment.contracts.LegacyKeeperRegistry?.address : fundingKind === 'legacyKeeper.appeal' || fundingKind === 'legacyKeeper.confirmAppeal' ? deployment.contracts.LegacyDisputeManager?.address : undefined;
-  const built = buildIntent(intent, { collateral: deployment.collateralSpender, agreementStake: deployment.contracts.AgreementStaking?.address, conviction: deployment.contracts.ConvictionVoting?.address, keeper: deployment.contracts.KeeperCore?.address, identityStake: deployment.contracts.IdentityStakeRegistry?.address, identityArbitrator: deployment.contracts.IdentityArbitrator?.address, swapRouter:deployment.contracts.SwapRouter?.address, legacySpender });
+  const built = buildIntent(intent, { collateral: deployment.collateralSpender, agreementStake: deployment.contracts.AgreementStaking?.address, conviction: deployment.contracts.ConvictionVoting?.address, keeper: deployment.contracts.KeeperCore?.address, identityStake: deployment.contracts.IdentityStakeRegistry?.address, identityManager: deployment.contracts.IdentityRegistry?.address, identityArbitrator: deployment.contracts.IdentityArbitrator?.address, swapRouter:deployment.contracts.SwapRouter?.address, legacySpender });
   const receipt = await client.getTransactionReceipt({ hash });
   const reader = checkReader(client, deployment);
   const moduleCall = built.contract === 'KeeperSortition';
@@ -220,6 +220,10 @@ export async function checkWebReceipt({ client, deployment }: DeploymentBinding,
   if (built.intent.kind === 'agreement.retrieve' || built.intent.kind === 'agreement.approveAndStake' || built.intent.kind === 'agreement.stakeCollateral' || built.intent.kind === 'agreement.allowCollateralManager' || built.intent.kind === 'agreement.increaseCollateralAllowance' || (built.intent.kind === 'token.approve' && built.intent.funding === 'agreement.staking')) {
     if (!deployment.contracts.Agreement || await verifyDeployment(deployment,deployment.contracts.Agreement.address,receipt.blockNumber,deploymentReader(client)) !== 'Agreement' || !reader.checkAgreementStakeBinding) throw new Error('Receipt Agreement staking binding mismatch.');
     await reader.checkAgreementStakeBinding(receipt.blockNumber);
+  }
+  if (built.intent.kind === 'identity.approveManager') {
+    const manager = deployment.contracts.IdentityRegistry;
+    if (!manager || await verifyDeployment(deployment, manager.address, receipt.blockNumber, reader) !== 'IdentityRegistry') throw new Error('Receipt identity manager binding mismatch.');
   }
   if (built.intent.kind.startsWith('identity.') || (built.intent.kind === 'token.approve' && built.intent.funding === 'identity.deposit')) await reader.checkIdentityBindings(receipt.blockNumber);
   if (built.intent.kind === 'case.openAppeal' || built.intent.kind === 'case.closeAppeal' || built.intent.kind === 'case.settleRewards' || built.intent.kind === 'case.deliverRuling') await reader.casePeriod(BigInt(built.intent.coreId), receipt.blockNumber);

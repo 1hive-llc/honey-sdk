@@ -2,7 +2,7 @@ import { decodeFunctionResult, encodeFunctionData, parseAbi, type Address, type 
 import { simulateBlocks } from 'viem/actions';
 import { agreementAbi, agreementResolutionAbi } from './abis/agreement.js';
 import { convictionVotingAbi } from './abis/convictionVoting.js';
-import { identityArbitratorAbi, identityRegistryAbi, identityStakeAbi } from './identity-abis.js';
+import { IDENTITY_BOND, identityArbitratorAbi, identityManagerAbi, identityRegistryAbi, identityStakeAbi } from './identity-abis.js';
 import { erc20Abi } from './abis/erc20.js';
 import { disputableVotingAbi } from './abis/disputableVoting.js';
 import { adapterAbi, classicAbi, coreAbi, readHiddenVotes, sortitionAbi } from './kleros-abis.js';
@@ -153,6 +153,17 @@ export function checkReader(client: PublicClient, deployment: Deployment, prior:
         client.readContract({ address: arbitrator, abi: identityArbitratorAbi, functionName: 'feeToken', blockNumber })
       ]);
       if (actualStake.toLowerCase() !== stake.toLowerCase() || actualArbitrator.toLowerCase() !== arbitrator.toLowerCase() || stakeToken.toLowerCase() !== token.toLowerCase() || feeToken.toLowerCase() !== token.toLowerCase()) throw new Error('Identity deployment binding mismatch.');
+    },
+    async identityManagerAllowance(sender, blockNumber) {
+      const registry = deployment.contracts.IdentityRegistry?.address, stake = deployment.contracts.IdentityStakeRegistry?.address;
+      if (!registry || !stake) throw new Error('Identity deployment is incomplete.');
+      const [manager, allowance, bond] = await Promise.all([
+        client.readContract({ address: stake, abi: identityManagerAbi, functionName: 'contextManager', args: [IDENTITY_BOND], blockNumber }),
+        client.readContract({ address: stake, abi: identityManagerAbi, functionName: 'managerAllowance', args: [sender, IDENTITY_BOND, registry], blockNumber }),
+        client.readContract({ address: registry, abi: identityManagerAbi, functionName: 'applicationBond', blockNumber })
+      ]);
+      if (manager.toLowerCase() !== registry.toLowerCase()) throw new Error('Identity bond manager mismatch.');
+      return { manager, allowance, bond };
     },
     async checkKeeperIncrease(sender, court, target, blockNumber) {
       const core = deployment.contracts.KeeperCore?.address;
@@ -327,6 +338,10 @@ export function checkReader(client: PublicClient, deployment: Deployment, prior:
         read = { to: tx.to, data: encodeFunctionData({ abi: erc20Abi, functionName: 'balanceOf', args: [arbitrator] }), decode: bytes => decodeFunctionResult({ abi: erc20Abi, functionName: 'balanceOf', data: bytes }) };
       } else if (intent.kind === 'identity.deposit') {
         read = { to: tx.to, data: encodeFunctionData({ abi: identityStakeAbi, functionName: 'withdrawableBalanceOf', args: [tx.from] }), decode: bytes => decodeFunctionResult({ abi: identityStakeAbi, functionName: 'withdrawableBalanceOf', data: bytes }) };
+      } else if (intent.kind === 'identity.approveManager') {
+        const registry = deployment.contracts.IdentityRegistry?.address;
+        if (!registry) throw new Error('Identity bond manager is missing.');
+        read = { to: tx.to, data: encodeFunctionData({ abi: identityManagerAbi, functionName: 'managerAllowance', args: [tx.from, IDENTITY_BOND, registry] }), decode: bytes => decodeFunctionResult({ abi: identityManagerAbi, functionName: 'managerAllowance', data: bytes }) };
       } else if (intent.kind === 'identity.apply') {
         read = { to: tx.to, data: encodeFunctionData({ abi: identityEffectAbi, functionName: 'latestApplicationOf', args: [tx.from] }), decode: bytes => decodeFunctionResult({ abi: identityEffectAbi, functionName: 'latestApplicationOf', data: bytes }) };
       } else if (intent.kind === 'identity.finalize' || intent.kind === 'identity.challengeApplication' || intent.kind === 'identity.defaultApplication' || intent.kind === 'identity.resolveApplication') {

@@ -14,6 +14,8 @@ export type CheckReader = DeploymentReader & {
   checkKeeperIncrease?(sender: Address, group: bigint, target: bigint, block: bigint): Promise<void>;
   checkKeeperQueue?(module: Address, iterations: bigint, block: bigint): Promise<void>;
   checkIdentityBindings(block: bigint): Promise<void>;
+  /** Pinned IDENTITY_BOND manager, the sender's current permission for it and the application bond. Throws unless the context manager is the verified IdentityRegistry. */
+  identityManagerAllowance?(sender: Address, block: bigint): Promise<{ manager: Address; allowance: bigint; bond: bigint }>;
   checkAgreementStakeBinding?(block: bigint): Promise<void>;
   casePeriod(coreId: bigint, block: bigint): Promise<number>;
   checkBallotBinding(coreId: bigint, roundId: bigint, block: bigint): Promise<void>;
@@ -33,7 +35,7 @@ export async function checkTransaction(input: { intent: unknown; fundingIntent?:
   if (!collateral) throw new Error('Pinned collateral contract is missing.');
   const fundingKind = input.fundingIntent && typeof input.fundingIntent === 'object' && 'kind' in input.fundingIntent ? input.fundingIntent.kind : undefined;
   const legacySpender = fundingKind === 'legacyKeeper.stake' ? deployment.contracts.LegacyKeeperRegistry?.address : fundingKind === 'legacyKeeper.appeal' || fundingKind === 'legacyKeeper.confirmAppeal' ? deployment.contracts.LegacyDisputeManager?.address : undefined;
-  const built = buildIntent(input.intent, { collateral, agreementStake: deployment.contracts.AgreementStaking?.address, conviction: deployment.contracts.ConvictionVoting?.address, keeper: deployment.contracts.KeeperCore?.address, identityStake: deployment.contracts.IdentityStakeRegistry?.address, identityArbitrator: deployment.contracts.IdentityArbitrator?.address, swapRouter: deployment.contracts.SwapRouter?.address, legacySpender });
+  const built = buildIntent(input.intent, { collateral, agreementStake: deployment.contracts.AgreementStaking?.address, conviction: deployment.contracts.ConvictionVoting?.address, keeper: deployment.contracts.KeeperCore?.address, identityStake: deployment.contracts.IdentityStakeRegistry?.address, identityManager: deployment.contracts.IdentityRegistry?.address, identityArbitrator: deployment.contracts.IdentityArbitrator?.address, swapRouter: deployment.contracts.SwapRouter?.address, legacySpender });
   if (built.intent.kind === 'swap.exactInput' || built.intent.kind === 'swap.exactOutput') {
     const unlisted = built.intent.path.find(token => !Object.values(deployment.tokens ?? {}).some(address => same(address, token)));
     if (unlisted) throw new Error(`Unlisted swap token ${unlisted}. Expected a path of at least two deployment-listed token addresses, for example ["0xe91D153E0b41518A2Ce8Dd3D7944Fa863463a97d","0x71850b7E9Ee3f13Ab46d67167341E4bDc905Eef9"].`);
@@ -66,6 +68,15 @@ export async function checkTransaction(input: { intent: unknown; fundingIntent?:
   }
   if (built.intent.kind === 'agreement.retrieve') { if (!reader.checkAgreementStakeBinding || !deployment.contracts.Agreement || await verifyDeployment(deployment, deployment.contracts.Agreement.address, block.number, reader) !== 'Agreement') throw new Error('Agreement staking binding is unavailable.'); await reader.checkAgreementStakeBinding(block.number); }
   if (built.intent.kind.startsWith('identity.') || (built.intent.kind === 'token.approve' && built.intent.funding === 'identity.deposit')) await reader.checkIdentityBindings(block.number);
+  if (built.intent.kind === 'identity.approveManager') {
+    if (!reader.identityManagerAllowance || !deployment.contracts.IdentityRegistry) throw new Error('Identity bond manager is unavailable.');
+    // The ledger is the call target, but the registry receives the permission.
+    if (await verifyDeployment(deployment, deployment.contracts.IdentityRegistry.address, block.number, reader) !== 'IdentityRegistry') throw new Error('Identity bond manager mismatch.');
+    const binding = await reader.identityManagerAllowance(input.from, block.number);
+    if (!same(binding.manager, deployment.contracts.IdentityRegistry.address)) throw new Error('Identity bond manager mismatch.');
+    if (binding.bond <= 0n || binding.allowance >= binding.bond) throw new Error('Identity bond permission is already sufficient.');
+    if (BigInt(built.intent.amount) !== binding.bond) throw new Error('Identity bond permission must equal the application bond.');
+  }
   const code = await reader.getCode(target.address, block.number);
   if (!code || code === '0x') throw new Error('Target bytecode is unavailable.');
   const verifiedContract = moduleCall ? 'KeeperSortition' : await verifyDeployment(deployment, target.address, block.number, reader);
@@ -177,7 +188,7 @@ export async function checkTransaction(input: { intent: unknown; fundingIntent?:
   const simulation = await reader.simulate(tx, block.number, built.intent, fundingSimulation);
   if (!simulation || simulation.success !== true || typeof simulation.gas !== 'bigint' || simulation.gas <= 0n || simulation.gas > input.gasCap) throw new Error('Simulation failed, was not run, or exceeded the gas cap.');
   const intent = built.intent;
-  if (intent.kind === 'agreement.retrieve' || intent.kind === 'legacyKeeper.advanceClock' || intent.kind === 'legacyKeeper.unstake' || intent.kind === 'identity.defendApplication' || intent.kind === 'identity.challengeMember' || intent.kind === 'identity.defendMember' || intent.kind === 'identity.defaultMember' || intent.kind === 'identity.resolveMember' || intent.kind === 'identity.apply' || intent.kind === 'identity.finalize' || intent.kind === 'identity.challengeApplication' || intent.kind === 'identity.defaultApplication' || intent.kind === 'identity.resolveApplication' || intent.kind === 'decision.execute' || intent.kind === 'conviction.execute' || intent.kind === 'conviction.cancel' || intent.kind === 'keeper.ballot' || intent.kind === 'keeper.stake' || intent.kind === 'keeper.collect' || intent.kind === 'keeper.applyQueued' || intent.kind === 'case.openAppeal' || intent.kind === 'case.closeAppeal' || intent.kind === 'case.deliverRuling' || intent.kind === 'case.settleRewards' || intent.kind === 'agreement.sign' || intent.kind === 'agreement.close' || intent.kind === 'agreement.settle' || intent.kind === 'agreement.resolve' || intent.kind === 'agreement.dispute' || intent.kind === 'legacyKeeper.stake' || intent.kind === 'conviction.stake' || intent.kind === 'conviction.stakeAll' || intent.kind === 'conviction.withdraw' || intent.kind === 'conviction.withdrawAll' || intent.kind === 'decision.vote' || intent.kind === 'decision.voteRepresentative' || intent.kind === 'agreement.challenge' || intent.kind === 'decision.newVote' || (intent.kind === 'conviction.addProposal' || intent.kind === 'conviction.addSignalingProposal') || intent.kind === 'token.approve' || intent.kind === 'token.swapApproval' || intent.kind === 'token.legacyApproval' || intent.kind === 'swap.exactInput' || intent.kind === 'swap.exactOutput' || intent.kind === 'identity.fundFee' || intent.kind === 'identity.deposit') {
+  if (intent.kind === 'agreement.retrieve' || intent.kind === 'legacyKeeper.advanceClock' || intent.kind === 'legacyKeeper.unstake' || intent.kind === 'identity.defendApplication' || intent.kind === 'identity.challengeMember' || intent.kind === 'identity.defendMember' || intent.kind === 'identity.defaultMember' || intent.kind === 'identity.resolveMember' || intent.kind === 'identity.apply' || intent.kind === 'identity.finalize' || intent.kind === 'identity.challengeApplication' || intent.kind === 'identity.defaultApplication' || intent.kind === 'identity.resolveApplication' || intent.kind === 'decision.execute' || intent.kind === 'conviction.execute' || intent.kind === 'conviction.cancel' || intent.kind === 'keeper.ballot' || intent.kind === 'keeper.stake' || intent.kind === 'keeper.collect' || intent.kind === 'keeper.applyQueued' || intent.kind === 'case.openAppeal' || intent.kind === 'case.closeAppeal' || intent.kind === 'case.deliverRuling' || intent.kind === 'case.settleRewards' || intent.kind === 'agreement.sign' || intent.kind === 'agreement.close' || intent.kind === 'agreement.settle' || intent.kind === 'agreement.resolve' || intent.kind === 'agreement.dispute' || intent.kind === 'legacyKeeper.stake' || intent.kind === 'conviction.stake' || intent.kind === 'conviction.stakeAll' || intent.kind === 'conviction.withdraw' || intent.kind === 'conviction.withdrawAll' || intent.kind === 'decision.vote' || intent.kind === 'decision.voteRepresentative' || intent.kind === 'agreement.challenge' || intent.kind === 'decision.newVote' || (intent.kind === 'conviction.addProposal' || intent.kind === 'conviction.addSignalingProposal') || intent.kind === 'token.approve' || intent.kind === 'token.swapApproval' || intent.kind === 'token.legacyApproval' || intent.kind === 'swap.exactInput' || intent.kind === 'swap.exactOutput' || intent.kind === 'identity.fundFee' || intent.kind === 'identity.deposit' || intent.kind === 'identity.approveManager') {
     const e = simulation.effects;
     if (!e || typeof e.before !== 'bigint' || typeof e.after !== 'bigint') throw new Error('Expected effect was not checked.');
     let expected = false;
@@ -208,6 +219,7 @@ export async function checkTransaction(input: { intent: unknown; fundingIntent?:
     if (intent.kind === 'swap.exactInput') expected = e.after - e.before >= BigInt(intent.limit) && e.after > e.before;
     if (intent.kind === 'swap.exactOutput') expected = e.after - e.before === BigInt(intent.amount);
     if (intent.kind === 'identity.fundFee' || intent.kind === 'identity.deposit') expected = e.after - e.before === BigInt(intent.amount);
+    if (intent.kind === 'identity.approveManager') expected = e.before < BigInt(intent.amount) && e.after === BigInt(intent.amount);
     if (intent.kind === 'identity.apply') expected = e.after > e.before;
     if (intent.kind === 'identity.finalize') expected = e.before === 1n && e.after === 3n;
     if (intent.kind === 'identity.challengeApplication') expected = e.before === 1n && e.after === 2n;
