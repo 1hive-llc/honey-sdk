@@ -38,6 +38,9 @@ export type Intent =
   | { kind: 'identity.challengeMember'; member: Address; evidenceHash: Hex }
   | { kind: 'case.openAppeal' | 'case.closeAppeal' | 'case.deliverRuling'; coreId: UInt }
   | { kind: 'case.settleRewards'; coreId: UInt; round: UInt; iterations: UInt }
+  | { kind: 'court.passPhase'; phase: UInt }
+  | { kind: 'case.draw'; actionId: UInt; coreId: UInt; iterations: UInt }
+  | { kind: 'case.startVoting'; actionId: UInt; coreId: UInt }
   | { kind: 'agreement.resolve'; actionId: UInt; disputeId: UInt }
   | { kind: 'keeper.stake'; courtId: UInt; target: UInt }
   | { kind: 'keeper.collect'; account: Address; amount: UInt }
@@ -104,6 +107,11 @@ const specifications: Record<Intent['kind'], Spec> = {
   'case.openAppeal': { contract: 'KeeperCore', method: 'passPeriod', abi: coreAbi, fields: { coreId: 'uint' }, args: v => [BigInt(v.coreId)] },
   'case.closeAppeal': { contract: 'KeeperCore', method: 'passPeriod', abi: coreAbi, fields: { coreId: 'uint' }, args: v => [BigInt(v.coreId)] },
   'case.settleRewards': { contract: 'KeeperCore', method: 'execute', abi: coreAbi, fields: { coreId: 'uint', round: 'uint', iterations: 'uint' }, args: v => [BigInt(v.coreId), BigInt(v.round), BigInt(v.iterations)] },
+  // Global, permissionless: phase is the reviewed source phase (0 staking, 1 generating). No arguments reach the chain.
+  'court.passPhase': { contract: 'KeeperSortition', method: 'passPhase', abi: sortitionAbi, fields: { phase: 'uint' }, args: () => [] },
+  // actionId names the Honey Agreement action whose mapped dispute is coreId; it is checked, not sent.
+  'case.draw': { contract: 'KeeperCore', method: 'draw', abi: coreAbi, fields: { actionId: 'uint', coreId: 'uint', iterations: 'uint' }, args: v => [BigInt(v.coreId), BigInt(v.iterations)] },
+  'case.startVoting': { contract: 'KeeperCore', method: 'passPeriod', abi: coreAbi, fields: { actionId: 'uint', coreId: 'uint' }, args: v => [BigInt(v.coreId)] },
   'case.deliverRuling': { contract: 'KeeperCore', method: 'executeRuling', abi: coreAbi, fields: { coreId: 'uint' }, args: v => [BigInt(v.coreId)] },
   'agreement.resolve': { contract: 'Agreement', method: 'resolve', abi: agreementResolutionAbi, fields: { actionId: 'uint', disputeId: 'uint' }, args: v => [BigInt(v.disputeId)] },
   // The module is not a listed contract: the check pins it through the verified Keeper core.
@@ -143,6 +151,9 @@ export function buildIntent(value: unknown, spenders: ApprovalSpenders): { inten
   if (value.kind === 'token.legacyApproval' && (!spenders.legacySpender || !isAddress(spenders.legacySpender) || BigInt(value.amount) === (1n << 256n) - 1n)) throw new Error('Keeper approval requires an exact amount and a pinned spender.');
   if (value.kind === 'legacyKeeper.stake' && value.data !== '0x') throw new Error('The data field only supports 0x. Example: {"kind":"legacyKeeper.stake","keeper":"0x0000000000000000000000000000000000000001","amount":"1","data":"0x"}.');
   if (value.kind === 'keeper.applyQueued' && (BigInt(value.iterations) < 1n || BigInt(value.iterations) > 16n)) throw new Error('Review between 1 and 16 waiting Keeper changes.');
+  // Phase '2' is the drawing -> staking step after all draws; checkTransaction gates it with courtReopenStep.
+  if (value.kind === 'court.passPhase' && value.phase !== '0' && value.phase !== '1' && value.phase !== '2') throw new Error('Only the staking, generating or fully drawn phase can be passed here.');
+  if (value.kind === 'case.draw' && (BigInt(value.iterations) < 1n || BigInt(value.iterations) > 16n)) throw new Error('Review between 1 and 16 draw iterations.');
   if (value.kind === 'keeper.collect' && BigInt(value.amount) === 0n) throw new Error('There is no released Keeper stake to collect.');
   const data = encodeFunctionData({ abi: spec.abi, functionName: spec.method, args: spec.args(value, spenders) });
   const decoded = decodeFunctionData({ abi: spec.abi, data });

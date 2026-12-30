@@ -44,6 +44,9 @@ export async function verifyTestDaoManifest(m: TestDaoManifest, reader: TestDaoR
   if (await reader.getChainId() !== 100) throw new Error('test-dao chain ID mismatch.');
   const hash = await reader.getBlockHash(source);
   if (!hash || hash.toLowerCase() !== m.sourceBlock.blockHash.toLowerCase()) throw new Error('test-dao source block hash mismatch.');
+  return verifyBoundTestDao(m, d, reader, block, source, hash);
+}
+async function verifyBoundTestDao(m: TestDaoManifest, d: Deployment, reader: TestDaoReader, block: bigint, source: bigint, hash: Hex): Promise<Deployment> {
   const addresses = [...Object.values(d.contracts).flatMap(p => [p.address, ...(p.proxy ? [p.proxy.kernel, p.proxy.implementation] : []), ...(p.uupsImplementation ? [p.uupsImplementation] : [])]), ...Object.values(d.tokens ?? {}), ...d.agreementArbitrators];
   const unique = [...new Set(addresses)];
   for (let i = 0; i < unique.length; i += 4) {
@@ -53,7 +56,7 @@ export async function verifyTestDaoManifest(m: TestDaoManifest, reader: TestDaoR
     }));
   }
   const pins = Object.values(d.contracts);
-  const pinnedReader = { ...reader, getChainId: async () => 100, getBlockHash: (n: bigint) => n === source ? Promise.resolve(hash) : reader.getBlockHash(n) };
+  const pinnedReader = { ...reader, getChainId: async () => d.chainId, getBlockHash: (n: bigint) => n === source ? Promise.resolve(hash) : reader.getBlockHash(n) };
   for (let i = 0; i < pins.length; i += 4) {
     await Promise.all(pins.slice(i,i+4).map(pin => verifyDeployment(d, pin.address, block, pinnedReader)));
   }
@@ -78,6 +81,31 @@ export async function verifyTestDaoManifest(m: TestDaoManifest, reader: TestDaoR
     validateDeployment(d);
   }
   return d;
+}
+const forkPinSchema = z.object({ blockNumber: integer, blockHash: hash }).strict();
+export type TestDaoForkPin = z.infer<typeof forkPinSchema>;
+export function parseTestDaoForkPin(value: unknown): TestDaoForkPin {
+  const result = forkPinSchema.safeParse(value);
+  if (!result.success) throw new Error('Invalid test-dao fork pin: expected { blockNumber, blockHash }.');
+  return result.data;
+}
+/** Read-only view of an unchanged chain-100 test-dao manifest served by a loopback chain-31337 fork at an operator pin. */
+export function testDaoForkDeployment(m: TestDaoManifest, pin: TestDaoForkPin): Deployment {
+  const base = testDaoDeployment(m);
+  if (pin.blockNumber < m.sourceBlock.blockNumber) throw new Error('test-dao fork pin precedes the manifest source block.');
+  const deployment: Deployment = { ...base, label: 'test-dao-fork', chainId: 31337, checkpoint: { blockNumber: BigInt(pin.blockNumber), blockHash: pin.blockHash as Hex }, sourceCheckpoint: { blockNumber: BigInt(m.sourceBlock.blockNumber), blockHash: m.sourceBlock.blockHash as Hex } };
+  validateDeployment(deployment);
+  return deployment;
+}
+/** Hash checks prove the node serves the manifest source block and the fork pin; they are not a trust decision about the manifest or the node. */
+export async function verifyTestDaoFork(m: TestDaoManifest, pin: TestDaoForkPin, reader: TestDaoReader, observedBlock?: bigint): Promise<Deployment> {
+  const d = testDaoForkDeployment(m, pin), source = BigInt(m.sourceBlock.blockNumber), fork = BigInt(pin.blockNumber), block = observedBlock ?? fork;
+  if (block < fork) throw new Error('Block precedes test-dao fork pin.');
+  if (await reader.getChainId() !== 31337) throw new Error('test-dao fork chain ID mismatch.');
+  const [hash, forkHash] = await Promise.all([reader.getBlockHash(source), reader.getBlockHash(fork)]);
+  if (!hash || hash.toLowerCase() !== m.sourceBlock.blockHash.toLowerCase()) throw new Error('test-dao source block hash mismatch.');
+  if (!forkHash || forkHash.toLowerCase() !== pin.blockHash.toLowerCase()) throw new Error('test-dao fork pin hash mismatch.');
+  return verifyBoundTestDao(m, d, reader, block, source, hash);
 }
 export function testDaoReader(input: string | PublicClient): TestDaoReader {
   const client = typeof input === 'string' ? testDaoRpcClient(input) : input;

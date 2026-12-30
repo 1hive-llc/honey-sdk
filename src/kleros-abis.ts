@@ -107,3 +107,10 @@ export async function readHiddenVotes(params: (index: bigint) => Promise<CourtPa
   } catch { return null; }
   return latest.hiddenVotes;
 }
+/** BlockhashRNG read surface (vendored rng/BlockhashRNG.sol). Only views: members never request or receive randomness. */
+export const blockhashRngAbi = parseAbi([
+  'function consumer() view returns (address)',
+  'function lookaheadTime() view returns (uint256)',
+  'function isRandomnessReady() view returns (bool)',
+  'function getRandomnessReadyTimestamp() view returns (uint256)'
+]);

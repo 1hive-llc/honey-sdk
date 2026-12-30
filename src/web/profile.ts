@@ -23,4 +23,6 @@ export type Profile = {
   appealKit?: Address | undefined;
   identityRegistry?: Address | undefined;
   evidenceFromBlock?: string | undefined;
+  /** Trusted runtime pin of the jury-draw randomness source (never client input). Absent: draw steps stay unsupported. */
+  drawRng?: Address | undefined;
 };

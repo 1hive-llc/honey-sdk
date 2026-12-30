@@ -1,4 +1,4 @@
-import { decodeEventLog, parseAbi, type Abi, type Address, type Hex } from 'viem';
+import { decodeEventLog, parseAbi, toEventSelector, type Abi, type Address, type Hex } from 'viem';
 import { convictionVotingAbi } from './abis/convictionVoting.js';
 import { disputableVotingAbi } from './abis/disputableVoting.js';
 import { agreementAbi } from './abis/agreement.js';
@@ -9,13 +9,72 @@ import { IDENTITY_BOND, identityManagerAbi } from './identity-abis.js';
 const extra = parseAbi(['event Transfer(address indexed from,address indexed to,uint256 value)', 'event Deposited(address indexed account,uint256 amount)', 'event ApplicationSubmitted(uint256 indexed applicationId,address indexed account,address indexed applicant,bytes32 evidenceHash,uint64 challengeDeadline)', 'event ApplicationChallenged(uint256 indexed applicationId,address indexed challenger,uint256 disputeId,bytes32 evidenceHash)', 'event ApplicationDefended(uint256 indexed applicationId,address indexed defender,bytes32 evidenceHash)', 'event ApplicationFinalized(uint256 indexed applicationId,address indexed account)', 'event ApplicationRejected(uint256 indexed applicationId,address indexed account)', 'event MemberChallengeSubmitted(uint256 indexed challengeId,address indexed member,address indexed challenger,bytes32 evidenceHash)', 'event MemberChallengeDefended(uint256 indexed challengeId,address indexed defender,uint256 disputeId,bytes32 evidenceHash)', 'event MemberChallengeResolved(uint256 indexed challengeId,address indexed member,uint256 ruling)', 'event NewPeriod(uint256 indexed _disputeID,uint8 _period)', 'event JurorRewardPenalty(address indexed _account,uint256 indexed _disputeID,uint256 indexed _roundID,uint256 _degreeOfCoherencyPnk,uint256 _degreeOfCoherencyFee,int256 _amountPnk,int256 _amountFee,address _feeToken)', 'event RulingExecuted(address indexed _arbitrable,uint256 indexed _disputeID,uint256 _ruling)', 'event Ruled(address indexed arbitrator,uint256 indexed disputeId,uint256 ruling)', 'event Approval(address indexed owner,address indexed spender,uint256 value)', 'event StakeSet(address indexed _address,uint256 _courtID,uint256 _amount,uint256 _amountAllCourts)', 'event StakeDelayed(address indexed _address,uint96 indexed _courtID,uint256 _amount)', 'event VoteCast(uint256 indexed _coreDisputeID,address indexed _juror,uint256[] _voteIDs,uint256 indexed _choice,string _justification)', 'event EvidenceSubmitted(uint256 indexed disputeId,address indexed submitter,bytes evidence)']);
 const keeperEvents = parseAbi(['event JurorActivated(address indexed juror,uint64 fromTermId,uint256 amount,address sender)', 'event JurorDeactivationRequested(address indexed juror,uint64 availableTermId,uint256 amount)', 'event Staked(address indexed user,uint256 amount,uint256 total,bytes data)', 'event Unstaked(address indexed user,uint256 amount,uint256 total,bytes data)', 'event Heartbeat(uint64 previousTermId,uint64 currentTermId)', 'event VoteCommitted(uint256 indexed voteId,address indexed voter,bytes32 commitment)', 'event VoteRevealed(uint256 indexed voteId,address indexed voter,uint8 outcome,address revealer)', 'event RulingAppealed(uint256 indexed disputeId,uint256 indexed roundId,uint8 ruling)', 'event RulingAppealConfirmed(uint256 indexed disputeId,uint256 indexed roundId,uint64 indexed draftTermId,uint256 jurorsNumber)', 'event RewardSettled(uint256 indexed disputeId,uint256 indexed roundId,address juror,uint256 tokens,uint256 fees)']);
 const collateralEvents = parseAbi(['event LockAllowanceChanged(address indexed user,address indexed lockManager,uint256 allowance)']);
+const drawEvents = parseAbi(['event NewPhase(uint8 _phase)', 'event Draw(address indexed _address,uint256 indexed _disputeID,uint256 _roundID,uint256 _voteID)']);
 const moduleEvents = parseAbi(['event StakeDelayedExecutionFailed(address indexed _address,uint96 indexed _courtID,uint256 _amount)', 'event LeftoverPNKWithdrawn(address indexed _account,uint256 _amount)']);
-const abi: Abi = [...identityManagerAbi.filter(item => item.type === 'event'), ...convictionVotingAbi, ...disputableVotingAbi, ...agreementAbi, ...extra, ...keeperEvents, ...collateralEvents, ...moduleEvents];
-type Log = { address: Address; data: Hex; topics: readonly Hex[] };
+const abi: Abi = [...identityManagerAbi.filter(item => item.type === 'event'), ...convictionVotingAbi, ...disputableVotingAbi, ...agreementAbi, ...extra, ...keeperEvents, ...collateralEvents, ...moduleEvents, ...drawEvents];
+type Log = { address: Address; data: Hex; topics: readonly Hex[]; removed?: boolean | undefined; transactionHash?: Hex | null | undefined; blockHash?: Hex | null | undefined };
+type Receipt = { status: 'success' | 'reverted'; logs: readonly Log[]; transactionHash?: Hex | undefined; blockHash?: Hex | undefined; from?: Address | undefined; to?: Address | null | undefined };
 const same = (a: unknown, b: unknown) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
 const num = (a: unknown, b: string) => typeof a === 'bigint' && a === BigInt(b);
+const WORD_32 = /^0x[0-9a-fA-F]{64}$/;
+const UINT8_WORD = /^0x0{62}[0-9a-fA-F]{2}$/;
+const newPeriodEvent = parseAbi(['event NewPeriod(uint256 indexed _disputeID,uint8 _period)']);
+const newPhaseEvent = parseAbi(['event NewPhase(uint8 _phase)']);
+const NEW_PERIOD_TOPIC = toEventSelector('NewPeriod(uint256,uint8)').toLowerCase();
+const NEW_PHASE_TOPIC = toEventSelector('NewPhase(uint8)').toLowerCase();
+/** A verified direct step transaction whose single pinned event advanced a different eligible period
+ * or phase than the intent named. Callers that do not handle this explicitly keep refusing the receipt. */
+export class ReceiptDivergence extends Error {
+  constructor(readonly scope: 'period' | 'phase', readonly expected: number, readonly observed: number, readonly coreId?: string) {
+    super(`Receipt advanced ${scope} ${observed} instead of ${expected}.`);
+  }
+}
+type StepIntent = { kind: 'case.openAppeal' | 'case.closeAppeal' | 'case.startVoting'; coreId: string } | { kind: 'court.passPhase'; phase: string };
+function checkStepReceipt(tx: CheckedTransaction, intent: StepIntent, receipt: Receipt): void {
+  if ((receipt.from !== undefined && !same(receipt.from, tx.from)) || (receipt.to !== undefined && !same(receipt.to, tx.to))) {
+    throw new Error('Receipt transaction does not match the intent.');
+  }
+  const isPhase = intent.kind === 'court.passPhase';
+  if (isPhase && (!tx.keeperSortition || !same(tx.to, tx.keeperSortition) || (intent.phase !== '0' && intent.phase !== '1' && intent.phase !== '2'))) {
+    throw new Error('Receipt events do not match the intent.');
+  }
+  const emitter = isPhase ? tx.keeperSortition! : tx.to;
+  const eventTopic = isPhase ? NEW_PHASE_TOPIC : NEW_PERIOD_TOPIC;
+  // Guard raw topic0 + pinned emitter multiplicity BEFORE decoding so mixed, duplicate or malformed same-event logs refuse.
+  const candidates = receipt.logs.filter(log => same(log.address, emitter) && log.topics.length > 0 && same(log.topics[0], eventTopic));
+  if (candidates.length !== 1) throw new Error('Receipt events do not match the intent.');
+  const log = candidates[0]!;
+  if (log.removed === true || log.transactionHash === null || log.blockHash === null) throw new Error('Receipt events do not match the intent.');
+  if (receipt.transactionHash !== undefined && !same(log.transactionHash, receipt.transactionHash)) throw new Error('Receipt events do not match the intent.');
+  if (receipt.blockHash !== undefined && !same(log.blockHash, receipt.blockHash)) throw new Error('Receipt events do not match the intent.');
+  if (log.topics.length !== (isPhase ? 1 : 2) || !log.topics.every(topic => WORD_32.test(topic)) || !UINT8_WORD.test(log.data)) {
+    throw new Error('Receipt events do not match the intent.');
+  }
+  if (isPhase) {
+    let decoded: { eventName: string; args: { _phase: number } };
+    try { decoded = decodeEventLog({ abi: newPhaseEvent, data: log.data, topics: [log.topics[0]!] as [Hex], strict: true }) as { eventName: string; args: { _phase: number } }; }
+    catch { throw new Error('Receipt events do not match the intent.'); }
+    const observed = decoded.args._phase;
+    if (decoded.eventName !== 'NewPhase' || typeof observed !== 'number' || !Number.isInteger(observed) || observed < 0 || observed > 2) {
+      throw new Error('Receipt events do not match the intent.');
+    }
+    const expected = intent.phase === '2' ? 0 : Number(intent.phase) + 1;
+    if (observed === expected) return;
+    throw new ReceiptDivergence('phase', expected, observed);
+  }
+  let decoded: { eventName: string; args: { _disputeID: bigint; _period: number } };
+  try { decoded = decodeEventLog({ abi: newPeriodEvent, data: log.data, topics: [log.topics[0]!, log.topics[1]!] as [Hex, Hex], strict: true }) as { eventName: string; args: { _disputeID: bigint; _period: number } }; }
+  catch { throw new Error('Receipt events do not match the intent.'); }
+  const { _disputeID, _period: observed } = decoded.args;
+  if (decoded.eventName !== 'NewPeriod' || !num(_disputeID, intent.coreId) || typeof observed !== 'number' || !Number.isInteger(observed) || observed < 0 || observed > 4) {
+    throw new Error('Receipt events do not match the intent.');
+  }
+  const expected = intent.kind === 'case.startVoting' ? 2 : intent.kind === 'case.openAppeal' ? 3 : 4;
+  if (observed === expected) return;
+  throw new ReceiptDivergence('period', expected, observed, intent.coreId);
+}
 /** Refuse receipts without a matching event from the pinned emitting contract. */
-export function checkReceipt(tx: CheckedTransaction, deployment: Deployment, receipt: { status: 'success' | 'reverted'; logs: readonly Log[] }): void {
+export function checkReceipt(tx: CheckedTransaction, deployment: Deployment, receipt: Receipt): void {
   validateDeployment(deployment);
   if (receipt.status !== 'success' || tx.deployment !== deployment.label || !(same(deployment.contracts[tx.contract]?.address, tx.to) || (tx.contract === 'KeeperSortition' && same(tx.keeperSortition, tx.to)) || (tx.contract === 'SwapToken' && Object.values(deployment.tokens ?? {}).some(address => same(address, tx.to))))) throw new Error('Receipt failed or deployment changed.');
   const collateral = deployment.collateralSpender;
@@ -32,6 +91,9 @@ export function checkReceipt(tx: CheckedTransaction, deployment: Deployment, rec
   if (rebuilt.contract !== tx.contract || rebuilt.method !== tx.method || !same(rebuilt.data, tx.data) || tx.value !== '0') throw new Error('Receipt transaction does not match the intent.');
   const intent = tx.intent;
   if ((intent.kind === 'swap.exactInput' || intent.kind === 'swap.exactOutput') && intent.path.some(token => !Object.values(deployment.tokens ?? {}).some(address => same(address, token)))) throw new Error('Receipt swap path contains an unlisted token.');
+  // passPeriod/passPhase calldata does not encode the target step. Enforce unique pinned event BEFORE generic .some().
+  if (intent.kind === 'court.passPhase') return checkStepReceipt(tx, intent, receipt);
+  if (intent.kind === 'case.openAppeal' || intent.kind === 'case.closeAppeal' || intent.kind === 'case.startVoting') return checkStepReceipt(tx, { kind: intent.kind, coreId: intent.coreId }, receipt);
   const matched = receipt.logs.some(log => {
     let event: { eventName: string; args?: unknown };
     if (!log.topics.length) return false;
@@ -80,7 +142,7 @@ export function checkReceipt(tx: CheckedTransaction, deployment: Deployment, rec
       case 'identity.defendMember': return event.eventName === 'MemberChallengeDefended' && num(a.challengeId, intent.id) && same(a.defender, tx.from) && same(a.evidenceHash, intent.evidenceHash);
       case 'identity.finalize': case 'identity.defaultApplication': case 'identity.resolveApplication': return ['ApplicationFinalized', 'ApplicationRejected'].includes(event.eventName) && num(a.applicationId, intent.id);
       case 'identity.defaultMember': case 'identity.resolveMember': return event.eventName === 'MemberChallengeResolved' && num(a.challengeId, intent.id);
-      case 'case.openAppeal': case 'case.closeAppeal': return event.eventName === 'NewPeriod' && num(a._disputeID, intent.coreId) && a._period === (intent.kind === 'case.openAppeal' ? 3 : 4);
+      case 'case.draw': return same(log.address, tx.to) && event.eventName === 'Draw' && num(a._disputeID, intent.coreId);
       case 'case.settleRewards': return event.eventName === 'JurorRewardPenalty' && num(a._disputeID, intent.coreId) && num(a._roundID, intent.round);
       case 'case.deliverRuling': return event.eventName === 'RulingExecuted' && num(a._disputeID, intent.coreId);
       case 'agreement.resolve': return event.eventName === 'Ruled' && num(a.disputeId, intent.disputeId) && deployment.agreementArbitrators.some(arbitrator => same(a.arbitrator, arbitrator));
@@ -98,6 +160,12 @@ export function checkReceipt(tx: CheckedTransaction, deployment: Deployment, rec
     }
   });
   if (!matched) throw new Error('Receipt events do not match the intent.');
+  if (intent.kind === 'case.draw') {
+    // Every Draw from the core must be this dispute, one round, consecutive seats, and no more than the reviewed iterations (KlerosCore.sol:826-836).
+    const draws = receipt.logs.flatMap(log => { if (!same(log.address, tx.to) || !log.topics.length) return []; try { const e = decodeEventLog({ abi: drawEvents, data: log.data, topics: [...log.topics] as [Hex, ...Hex[]] }); return e.eventName === 'Draw' ? [e.args] : []; } catch { return []; } });
+    const first = draws[0];
+    if (!first || draws.length > Number(intent.iterations) || draws.some((d, i) => d._disputeID !== BigInt(intent.coreId) || d._roundID !== first._roundID || d._voteID !== first._voteID + BigInt(i))) throw new Error('Receipt draw events do not match the case.');
+  }
   if (intent.kind === 'swap.exactInput' || intent.kind === 'swap.exactOutput') {
     const inputTransfer = receipt.logs.some(log => {
       if (!same(log.address, intent.path[0]) || !log.topics.length) return false;

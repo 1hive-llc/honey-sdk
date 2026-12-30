@@ -1,7 +1,8 @@
 import { decodeFunctionResult, encodeFunctionData, getAddress, parseAbiItem, zeroAddress, type Abi, type Address, type ContractFunctionArgs,
   type ContractFunctionName, type ContractFunctionReturnType, type Hex } from 'viem';
 import { erc20Abi } from '../abis/erc20.js';
-import { adapterAbi, classicAbi, coreAbi, eligibilityAbi, readHiddenVotes, sortitionAbi } from '../kleros-abis.js';
+import { adapterAbi, blockhashRngAbi, classicAbi, coreAbi, eligibilityAbi, readHiddenVotes, sortitionAbi } from '../kleros-abis.js';
+import { courtReopenStep } from './jury-draw.js';
 import type { ChainClient } from '../onehive/clients/chain.js';
 import type { observeJury } from './jury.js';
 import { QueryFailure, validAddress, type Profile } from './profile.js';
@@ -112,9 +113,9 @@ export const keeperRewardEvent = parseAbiItem('event JurorRewardPenalty(address 
 export const keeperStakeEvent = parseAbiItem('event StakeSet(address indexed _address, uint256 _courtID, uint256 _amount, uint256 _amountAllCourts)');
 export const keeperTransferEvent = parseAbiItem('event Transfer(address indexed from, address indexed to, uint256 value)');
 
-export type KeeperAction = { account: Address; action: 'collect' | 'apply-waiting'; blockHash?: Hex | undefined };
-/** Block-pinned previews for the two Keeper module calls. Targets come from the bound Keeper core. */
-export async function queryKeeperAction(p: Profile, input: KeeperAction, rpc: StakeDeps) {
+export type KeeperAction = { account: Address; action: 'collect' | 'apply-waiting' | 'reopen-staking'; blockHash?: Hex | undefined };
+/** One Keeper block pin shared by the action previews: the bound core, its module and token, read at one block hash. */
+async function pinKeeper(p: Profile, input: { account: string; blockHash?: Hex | undefined }, rpc: StakeDeps) {
   if (!p.jurySimulation || !p.adapter || !p.stake || !validAddress(input.account)) throw new QueryFailure('stake-not-ready');
   if (await rpc.chain() !== p.chainId) throw new QueryFailure('wrong-chain');
   let block: Awaited<ReturnType<StakeDeps['block']>> | undefined;
@@ -131,19 +132,48 @@ export async function queryKeeperAction(p: Profile, input: KeeperAction, rpc: St
   } };
   const [module, token] = await Promise.all([read(client, core, coreAbi, 'sortitionModule'), read(client, core, coreAbi, 'pinakion')]);
   if (module === zeroAddress || token !== p.honey || await read(client, module, sortitionAbi, 'core') !== core) throw new QueryFailure('unavailable');
-  let data: Hex, extra: { collectRaw: string } | { iterations: string };
+  return { hash, number, account, core, module, client };
+}
+
+/** Reopen-staking gate. Closed by default: the caller must set BOTH verifiedTestDao and the trusted runtime drawRng pin
+ * (never client input). The module's RNG must match that pin and be consumed only by this module.
+ * Signing still re-checks the RNG codehash/consumer/checkpoint, exact 2 -> 0 effect and NewPhase(0) in checkTransaction/checkReceipt. */
+async function readReopen(p: Profile, client: Reader, module: Address) {
+  if (!p.verifiedTestDao || !p.drawRng || !validAddress(p.drawRng)) throw new QueryFailure('stake-not-ready');
+  const rng = await read(client, module, sortitionAbi, 'rng');
+  if (rng !== getAddress(p.drawRng) || await read(client, rng, blockhashRngAbi, 'consumer') !== module) throw new QueryFailure('stake-not-ready');
+  const [phase, disputesWithoutJurors] = await Promise.all([read(client, module, sortitionAbi, 'phase'), read(client, module, sortitionAbi, 'disputesWithoutJurors')]);
+  return { phase, disputesWithoutJurors, step: courtReopenStep({ phase, disputesWithoutJurors }) };
+}
+
+/** Block-pinned discovery of the court reopen-staking step for the Keeper page. Never offered from a case. */
+export async function discoverKeeperReopen(p: Profile, input: { account: Address; blockHash?: Hex | undefined }, rpc: StakeDeps) {
+  const { hash, number, module, client } = await pinKeeper(p, input, rpc);
+  const { phase, disputesWithoutJurors, step } = await readReopen(p, client, module);
+  return { action: 'reopen-staking' as const, block: String(number), blockHash: hash, module, phase, disputesWithoutJurors: String(disputesWithoutJurors),
+    available: step.step === 'reopen-staking', ...(step.step === 'none' ? { reason: step.reason } : {}) };
+}
+
+/** Block-pinned previews for the Keeper module calls. Targets come from the bound Keeper core. One call per preview, never batched. */
+export async function queryKeeperAction(p: Profile, input: KeeperAction, rpc: StakeDeps) {
+  const { hash, number, account, module, client } = await pinKeeper(p, input, rpc);
+  let data: Hex, extra: { collectRaw: string } | { iterations: string } | { phase: { from: '2'; to: '0' }; disputesWithoutJurors: '0'; intent: { kind: 'court.passPhase'; phase: '2' } };
   if (input.action === 'collect') {
     const amount = await read(client, module, sortitionAbi, 'getJurorLeftoverPNK', account);
     if (amount === 0n) throw new QueryFailure('stake-not-ready');
     data = encodeFunctionData({ abi: sortitionAbi, functionName: 'withdrawLeftoverPNK', args: [account] });
     extra = { collectRaw: String(amount) };
-  } else {
+  } else if (input.action === 'apply-waiting') {
     const [phase, first, last] = await Promise.all([read(client, module, sortitionAbi, 'phase'), read(client, module, sortitionAbi, 'delayedStakeReadIndex'), read(client, module, sortitionAbi, 'delayedStakeWriteIndex')]);
     if (phase !== 0 || first > last) throw new QueryFailure('stake-not-ready');
     const waiting = last - first + 1n, iterations = waiting > 16n ? 16n : waiting;
     data = encodeFunctionData({ abi: sortitionAbi, functionName: 'executeDelayedStakes', args: [iterations] });
     extra = { iterations: String(iterations) };
-  }
+  } else if (input.action === 'reopen-staking') {
+    if ((await readReopen(p, client, module)).step.step !== 'reopen-staking') throw new QueryFailure('stake-not-ready');
+    data = encodeFunctionData({ abi: sortitionAbi, functionName: 'passPhase' });
+    extra = { phase: { from: '2', to: '0' }, disputesWithoutJurors: '0', intent: { kind: 'court.passPhase', phase: '2' } };
+  } else throw new QueryFailure('stake-not-ready');
   try { if (await rpc.call({ to: module, from: account, data }, hash) !== '0x') throw Error(); }
   catch { throw new QueryFailure('simulation'); }
   return { account, action: input.action, block: String(number), blockHash: hash, ...extra, tx: { chainId: p.chainId, from: account, to: module, data, value: '0' }, submitted: false as const };
