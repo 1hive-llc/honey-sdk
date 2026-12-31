@@ -35,8 +35,9 @@ export async function readKeeperGroup(p: Profile, client: Reader) {
   const [, minimum, alpha, , eligibility] = row;
   if (adapterCore !== core || adapterToken !== p.honey || token !== p.honey || decimals !== 18 || module === zeroAddress ||
       minimum === 0n || eligibility === zeroAddress || !/^[a-zA-Z0-9._-]{1,16}$/.test(symbol)) throw new QueryFailure('unavailable');
-  const [moduleCore, phase, totalStaked, first, last, hiddenVotes] = await Promise.all([
+  const [moduleCore, phase, totalStaked, maxStakePerJuror, maxTotalStaked, first, last, hiddenVotes] = await Promise.all([
     read(client, module, sortitionAbi, 'core'), read(client, module, sortitionAbi, 'phase'), read(client, module, sortitionAbi, 'totalStaked'),
+    read(client, module, sortitionAbi, 'maxStakePerJuror'), read(client, module, sortitionAbi, 'maxTotalStaked'),
     read(client, module, sortitionAbi, 'delayedStakeReadIndex'), read(client, module, sortitionAbi, 'delayedStakeWriteIndex'),
     readHiddenVotes(index => read(client, core, coreAbi, 'getAdditionalCourtParams', court, index), () => read(client, core, coreAbi, 'getTimesPerPeriod', court))
   ]);
@@ -45,7 +46,8 @@ export async function readKeeperGroup(p: Profile, client: Reader) {
     view: { token: { symbol, decimals: 18 }, minimumStakeRaw: String(minimum),
       // The core holds minimum stake x alpha / 10000 for each seat drawn (KlerosCore.createDispute).
       heldPerSeatRaw: String(minimum * alpha / 10_000n), hiddenVotes, stakingOpen: phase === 0,
-      totalStakedRaw: String(totalStaked), waitingChanges: first > last ? '0' : String(last - first + 1n) } };
+      totalStakedRaw: String(totalStaked), maxStakePerJurorRaw: String(maxStakePerJuror),
+      maxTotalStakedRaw: String(maxTotalStaked), waitingChanges: first > last ? '0' : String(last - first + 1n) } };
 }
 
 /** One member's standing in the Keeper group. */

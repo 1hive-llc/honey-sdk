@@ -14,20 +14,22 @@ const p: Profile = { chainId: 31337, honey: TOKENS.HNY, contracts: {}, jurySimul
 const unit = 10n ** 18n;
 const input = { account, target: '51.000000000000000001', blockHash: hash };
 function mock({ phase = 0, eligible = true, allowance = 20n * unit, moduleCore = core, queued = false,
-  coreToken = TOKENS.HNY as Address, reject = false, hidden = false }: { phase?: number; eligible?: boolean; allowance?: bigint;
-    moduleCore?: Address; coreToken?: Address; reject?: boolean; queued?: boolean; hidden?: boolean } = {}) {
+  coreToken = TOKENS.HNY as Address, reject = false, hidden = false, paused = false, maxStakePerJuror = 100n * unit,
+  maxTotalStaked = 1000n * unit, totalStaked = 50n * unit, balance = 30n * unit }: { phase?: number; eligible?: boolean; allowance?: bigint;
+    moduleCore?: Address; coreToken?: Address; reject?: boolean; queued?: boolean; hidden?: boolean; paused?: boolean;
+    maxStakePerJuror?: bigint; maxTotalStaked?: bigint; totalStaked?: bigint; balance?: bigint } = {}) {
   const targets = new Map<Address, [Abi, Record<string, unknown>]>([
     [adapter, [adapterAbi, { core, honey: TOKENS.HNY }]],
-    [core, [coreAbi, { pinakion: coreToken, sortitionModule: sortition, paused: false, jurorNft: zeroAddress,
+    [core, [coreAbi, { pinakion: coreToken, sortitionModule: sortition, paused, jurorNft: zeroAddress,
       courts: [0n, 10n * unit, 0n, 0n, roster], getTimesPerPeriod: [120n, 120n, 120n, 120n],
       getAdditionalCourtParams: { hiddenVotes: hidden, jurorsForCourtJump: 5n, timesPerPeriod: [120n, 120n, 120n, 120n] } }]],
     [roster, [eligibilityAbi, { isEligible: eligible }]],
     [sortition, [sortitionAbi, { core: moduleCore, phase, getJurorBalance: [50n * unit, 12n * unit, 50n * unit, 1n],
       delayedStakeReadIndex:1n, delayedStakeWriteIndex:queued ? 1n : 0n, delayedStakes:[account,1n,30n * unit],
-      stakeWeightStrategy: strategy, stakeIdentityOfWallet: account, totalStaked: 50n * unit,
-      maxStakePerJuror: 100n * unit, maxTotalStaked: 1000n * unit }]],
+      stakeWeightStrategy: strategy, stakeIdentityOfWallet: account, totalStaked,
+      maxStakePerJuror, maxTotalStaked }]],
     [strategy, [strategyAbi, { usesIdentityWeight: true, identityOf: account }]],
-    [TOKENS.HNY, [erc20Abi, { decimals: 18, symbol: 'HNY', balanceOf: 30n * unit, allowance }]]
+    [TOKENS.HNY, [erc20Abi, { decimals: 18, symbol: 'HNY', balanceOf: balance, allowance }]]
   ]);
   const call = vi.fn<StakeDeps['call']>(async ({ from, to, data }, canonical) => {
     expect(canonical).toBe(hash);
@@ -50,6 +52,7 @@ it('reads the configured court and separates court stake, locked HNY, and token 
   const rpc = mock();
   expect(await queryStake(p, { account }, rpc)).toMatchObject({ account, blockHash: hash, courtId: '1', eligible: true, queuedStakeRaw:[],
     currentStakeRaw: String(50n * unit), totalLockedRaw: String(12n * unit), minimumStakeRaw: String(10n * unit),
+    maxStakePerJurorRaw: String(100n * unit), maxTotalStakedRaw: String(1000n * unit), totalStakedRaw: String(50n * unit),
     balanceRaw: String(30n * unit), allowanceRaw: String(20n * unit) });
   expect(rpc.call.mock.calls.every(([req]) => !req.from)).toBe(true);
 });
@@ -97,4 +100,13 @@ it('blocks stake increases when the bound group uses hidden rulings', async () =
   const rpc = mock({ hidden: true });
   await expect(queryStake(p, input, rpc)).rejects.toMatchObject({ code: 'stake-hidden-votes' });
   expect(rpc.call.mock.calls.every(([request]) => !request.from)).toBe(true);
+});
+
+it('maps juror cap, total cap, and paused rejections to explicit failure codes', async () => {
+  await expect(queryStake(p, { ...input, target: '101' }, mock({ balance: 100n * unit, allowance: 100n * unit, maxStakePerJuror: 100n * unit })))
+    .rejects.toMatchObject({ code: 'stake-juror-cap' });
+  await expect(queryStake(p, { ...input, target: '55' }, mock({ totalStaked: 998n * unit, maxTotalStaked: 1000n * unit })))
+    .rejects.toMatchObject({ code: 'stake-total-cap' });
+  await expect(queryStake(p, input, mock({ paused: true })))
+    .rejects.toMatchObject({ code: 'stake-paused' });
 });
