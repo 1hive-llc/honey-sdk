@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+- Enabled full court progression checks (`court.passPhase` for phases `0`, `1` and `2`, `case.draw`, and `case.startVoting`) and receipt verification on the reviewed chain-100 `test-dao` court pin via server-side `publicCourt: 'web'` opt-in.
+- Added read-only `@1hive/honey-sdk/web/draw-trust` (`verifiedTestDaoDrawRng`) verifying the `KeeperCore -> SortitionModule -> BlockhashRNG` chain and runtime code hash at both the reviewed checkpoint and the observed block.
+- Added a scoped `viem -> ws@8.23.4` override in `package.json` to resolve high-severity `ws` advisories (`GHSA-rx28-c24h-x234`, `GHSA-w7p6-25gg-jppr`).
+
+## 0.2.0
 
 - Identity bond grants and web receipt checks verify the registry implementation when pinned. The web action uses the shared intent builder and refuses unlimited grants even if the configured bond is the maximum uint256.
 - Added the `identity.approveManager` action: `StakeRegistry.approveManager(IDENTITY_BOND, IdentityRegistry, applicationBond)`, derived from honey-protocol `e4601d2795549edfefb75473452025e182ddb4e8` `abi/v0.2.0/StakeRegistry.json` (selectors `0xe7768c49`, `0x8b522725`, `0xadbcdcf7`). It grants a permission, not a payment; the total deposit is unchanged.

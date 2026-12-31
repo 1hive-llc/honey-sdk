@@ -1,0 +1,41 @@
+import type { Address } from 'viem';
+import type { ChainClient } from '../onehive/clients/chain.js';
+type Link = {
+    state: string;
+    courtKind?: string;
+    agreement?: Address;
+    arbitrator?: Address;
+    app?: Address;
+    collateralRequirementId?: string;
+    core?: Address | null;
+    coreDispute?: string | null;
+    dispute?: string | null;
+    challenge?: string | null;
+    closed?: boolean;
+    adapterFinalised?: boolean | null;
+    coreRuled?: boolean | null;
+    period?: string | null;
+    adapterRuling?: string | null;
+    agreementRuling?: string | null;
+    challengeState?: string;
+};
+type Amounts = {
+    collateralToken: Address;
+    actionCollateralRaw: string;
+    challengeCollateralRaw: string;
+    submitterFeeToken: Address;
+    submitterFeeRaw: string;
+    challengerFeeToken: Address;
+    challengerFeeRaw: string;
+};
+type Receipt = {
+    stage: 'unavailable' | 'before-callback' | 'awaiting-agreement' | 'agreement-resolved';
+    roundCount: string | null;
+    coreRuling: string | null;
+    adapterRuling: string | null;
+    appliedAgreementRuling: string | null;
+    actionClosed: boolean | null;
+    amounts: Amounts | null;
+};
+export declare function readSettlement(client: ChainClient, link: Link): Promise<Receipt>;
+export {};
