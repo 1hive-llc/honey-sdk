@@ -53,9 +53,42 @@ describe('indexed support history',()=>{
 import { indexedCaseCandidates } from '../../src/web/subgraph.js';
 describe('indexed Dispute candidates',()=>{
  const expected={convictionVoting:addr,decisionVoting:'0x2222222222222222222222222222222222222222',agreement:addr,honey:addr};
- const response=(challenges:unknown[])=>(async()=>Response.json({data:{_meta:{block:{number:100},hasIndexingErrors:false},deployment:expected,challenges,proposalActions:[{id:'4',proposal:{id:'2',title:'Synthetic'}}]}})) as typeof fetch;
- it('uses indexed proposal challenges',async()=>expect(await indexedCaseCandidates('http://127.0.0.1:1',100n,expected,1,response([{actionId:'4',app:addr}]))).toMatchObject({items:[{kind:'proposals',id:'2',title:'Synthetic'}]}));
- it('falls back if an action is missing or belongs to Decisions',async()=>{expect(await indexedCaseCandidates('http://127.0.0.1:1',100n,expected,1,response([{actionId:'9',app:addr}]))).toBeNull();expect(await indexedCaseCandidates('http://127.0.0.1:1',100n,expected,1,response([{actionId:'4',app:expected.decisionVoting}]))).toBeNull();});
+ const actions=Array.from({length:10},(_,i)=>({id:String(i+1),proposal:{id:String(i+1),title:`Synthetic ${i+1}`}}));
+ const response=(challenges:unknown[],proposalActions=actions)=>(async()=>Response.json({data:{_meta:{block:{number:100},hasIndexingErrors:false},deployment:expected,challenges,proposalActions}})) as typeof fetch;
+ it('uses indexed proposal challenges and defaults to Disputed only',async()=>{
+  let sent='';
+  const req=(async(_url,init)=>{sent=JSON.parse(String(init?.body)).query;return Response.json({data:{_meta:{block:{number:100},hasIndexingErrors:false},deployment:expected,challenges:[{actionId:'4',app:addr}],proposalActions:[{id:'4',proposal:{id:'2',title:'Synthetic'}}]}});}) as typeof fetch;
+  expect(await indexedCaseCandidates('http://127.0.0.1:1',100n,expected,1,req)).toMatchObject({items:[{kind:'proposals',id:'2',title:'Synthetic'}]});
+  expect(sent).toContain('where:{status:"Disputed"}');
+ });
+ it('queries resolved statuses and deduplicates challenges by action and proposal before paging',async()=>{
+  let sent='';
+  const challenges=[
+   {actionId:'9',app:addr},
+   {actionId:'8',app:addr},
+   {actionId:'9',app:addr},
+   {actionId:'7',app:addr},
+   {actionId:'6',app:addr},
+   {actionId:'5',app:addr},
+   {actionId:'4',app:addr},
+   {actionId:'3',app:addr},
+   {actionId:'2',app:addr},
+   {actionId:'1',app:addr},
+  ];
+  const req=(async(_url,init)=>{sent=JSON.parse(String(init?.body)).query;return Response.json({data:{_meta:{block:{number:100},hasIndexingErrors:false},deployment:expected,challenges,proposalActions:actions}});}) as typeof fetch;
+  const page1=await indexedCaseCandidates('http://127.0.0.1:1',100n,expected,1,req,0n,undefined,{includeResolved:true});
+  expect(sent).toContain('where:{status_in:["Disputed","Accepted","Rejected","Voided"]}');
+  expect(page1).toMatchObject({indexBlock:'100',hasNext:true,scanned:8,unknown:0,indexingErrors:false});
+  expect(page1?.items.map(item=>item.id)).toEqual(['9','8','7','6','5','4','3','2']);
+  const page2=await indexedCaseCandidates('http://127.0.0.1:1',100n,expected,2,req,0n,undefined,{includeResolved:true});
+  expect(page2).toMatchObject({indexBlock:'100',hasNext:false,scanned:1,unknown:0,indexingErrors:false});
+  expect(page2?.items.map(item=>item.id)).toEqual(['1']);
+ });
+ it('falls back if an action is missing or belongs to Decisions',async()=>{
+  expect(await indexedCaseCandidates('http://127.0.0.1:1',100n,expected,1,response([{actionId:'99',app:addr}]))).toBeNull();
+  expect(await indexedCaseCandidates('http://127.0.0.1:1',100n,expected,1,response([{actionId:'4',app:expected.decisionVoting}]))).toBeNull();
+  expect(await indexedCaseCandidates('http://127.0.0.1:1',100n,expected,1,response([{actionId:'4',app:expected.decisionVoting}]),0n,undefined,{includeResolved:true})).toBeNull();
+ });
 });
 
 it('rejects a recent index from a different fork',async()=>{
