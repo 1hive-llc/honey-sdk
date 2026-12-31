@@ -2,7 +2,7 @@ import { isAddress, zeroAddress, type Address } from 'viem';
 import type { ChainId, HexAddress } from '../onehive/schemas.js';
 
 export class QueryFailure extends Error {
-  constructor(readonly code: 'support-balance' | 'proposal-not-found' | 'decision-not-found' | 'decision-cannot-vote' | 'decision-cannot-enact' | 'execution-not-ready' | 'case-action-not-ready' | 'wrong-chain' | 'unavailable' | 'simulation' | 'jury-not-ready' | 'stake-not-configured' | 'stake-ineligible' | 'stake-hidden-votes' | 'identity-not-ready' | 'stake-not-ready' | 'decision-not-ready' | 'challenge-not-ready' | 'challenge-stale' | 'evidence-not-ready' | 'escalation-not-ready' | 'escalation-stale' | 'appeal-not-ready') { super(code); }
+  constructor(readonly code: 'support-balance' | 'proposal-not-found' | 'decision-not-found' | 'decision-cannot-vote' | 'decision-cannot-enact' | 'execution-not-ready' | 'case-action-not-ready' | 'wrong-chain' | 'unavailable' | 'simulation' | 'jury-not-ready' | 'stake-not-configured' | 'stake-ineligible' | 'stake-hidden-votes' | 'stake-juror-cap' | 'stake-total-cap' | 'stake-paused' | 'stake-court-limit' | 'identity-not-ready' | 'stake-not-ready' | 'decision-not-ready' | 'challenge-not-ready' | 'challenge-stale' | 'evidence-not-ready' | 'escalation-not-ready' | 'escalation-stale' | 'appeal-not-ready') { super(code); }
 }
 export type Kind = 'proposals' | 'votes';
 export type Area = Kind | 'cases';
