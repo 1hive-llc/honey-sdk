@@ -77,6 +77,12 @@ export function agreementAddress(address?: HexAddress): HexAddress {
   return address ?? referenceAddress('onehive', 'agreement', ONEHIVE.AGREEMENT);
 }
 
+// Builders that read the action and then simulate must keep the caller's trusted Agreement address for the transaction target too;
+// an omitted address still resolves to the reference default inside agreementAddress().
+function agreementDeps(client: ChainClient, deps: CelesteDeps): CelesteDeps {
+  return deps.agreement === undefined ? { client } : { client, agreement: deps.agreement };
+}
+
 function parseId(id: string | number, label: string): bigint {
   if (typeof id === 'number') {
     if (!Number.isInteger(id) || id < 0) throw new Error(`${label} must be a non-negative integer.`);
@@ -263,7 +269,7 @@ export async function buildChallengeActionPreview(input: CelesteChallengeActionT
   const settlementOffer = parseHnyAmount(input.settlementOfferHny);
   if (settlementOffer > BigInt(collateral.actionAmount)) return fail('settlement_offer_too_high', 'Settlement offer exceeds the action collateral amount.', { action, collateral, settlementOffer: settlementOffer.toString() }, false);
   const context = stringToHex(input.context);
-  const result = await buildAgreementPreview({ chainId, from: input.from, method: 'challengeAction', args: [actionId, settlementOffer, input.finishedEvidence, context], decodedArgs: { actionId: actionId.toString(), settlementOffer: settlementOffer.toString(), finishedEvidence: input.finishedEvidence, context }, summary: `Challenge Agreement action ${actionId}. This can lock challenger collateral and may lead to Celeste dispute costs.`, risk: 'critical' }, { client });
+  const result = await buildAgreementPreview({ chainId, from: input.from, method: 'challengeAction', args: [actionId, settlementOffer, input.finishedEvidence, context], decodedArgs: { actionId: actionId.toString(), settlementOffer: settlementOffer.toString(), finishedEvidence: input.finishedEvidence, context }, summary: `Challenge Agreement action ${actionId}. This can lock challenger collateral and may lead to Celeste dispute costs.`, risk: 'critical' }, agreementDeps(client, deps));
   if (result.ok) result.warnings.push(`Collateral risk: challenge can lock ${collateral.challengeAmount} of token ${collateral.collateralToken}; settlement offer ${settlementOffer}.`);
   return result;
 }
@@ -274,7 +280,7 @@ export async function buildSettleActionPreview(input: CelesteActionInput, deps: 
   const actionId = parseId(input.actionId, 'actionId');
   const action = await readAction(client, agreementAddress(deps.agreement), actionId);
   if (!action.canSettle && !action.canClaimSettlement) return fail('cannot_settle', `Agreement action ${actionId} cannot be settled.`, { action }, false);
-  return buildAgreementPreview({ chainId, from: input.from, method: 'settleAction', args: [actionId], decodedArgs: { actionId: actionId.toString() }, summary: `Settle Agreement action ${actionId}.`, risk: 'high' }, { client });
+  return buildAgreementPreview({ chainId, from: input.from, method: 'settleAction', args: [actionId], decodedArgs: { actionId: actionId.toString() }, summary: `Settle Agreement action ${actionId}.`, risk: 'high' }, agreementDeps(client, deps));
 }
 
 export async function buildDisputeActionPreview(input: CelesteDisputeActionTxInput, deps: CelesteDeps = {}): Promise<OneHiveToolResult<TxPreview>> {
@@ -283,7 +289,7 @@ export async function buildDisputeActionPreview(input: CelesteDisputeActionTxInp
   const actionId = parseId(input.actionId, 'actionId');
   const action = await readAction(client, agreementAddress(deps.agreement), actionId);
   if (!action.canDispute) return fail('cannot_dispute', `Agreement action ${actionId} cannot be disputed.`, { action }, false);
-  const result = await buildAgreementPreview({ chainId, from: input.from, method: 'disputeAction', args: [actionId, input.submitterFinishedEvidence], decodedArgs: { actionId: actionId.toString(), submitterFinishedEvidence: input.submitterFinishedEvidence }, summary: `Dispute Agreement action ${actionId}. This is a collateral-risking Celeste action and may pay arbitrator fees.`, risk: 'critical' }, { client });
+  const result = await buildAgreementPreview({ chainId, from: input.from, method: 'disputeAction', args: [actionId, input.submitterFinishedEvidence], decodedArgs: { actionId: actionId.toString(), submitterFinishedEvidence: input.submitterFinishedEvidence }, summary: `Dispute Agreement action ${actionId}. This is a collateral-risking Celeste action and may pay arbitrator fees.`, risk: 'critical' }, agreementDeps(client, deps));
   if (result.ok) result.warnings.push('Collateral risk: disputing can escalate to Celeste arbitration and may risk arbitration fees/collateral depending on the ruling.');
   return result;
 }
@@ -300,5 +306,5 @@ export async function buildCloseActionPreview(input: CelesteActionInput, deps: C
   const actionId = parseId(input.actionId, 'actionId');
   const action = await readAction(client, agreementAddress(deps.agreement), actionId);
   if (!action.canClose) return fail('cannot_close', `Agreement action ${actionId} cannot be closed.`, { action }, false);
-  return buildAgreementPreview({ chainId, from: input.from, method: 'closeAction', args: [actionId], decodedArgs: { actionId: actionId.toString() }, summary: `Close Agreement action ${actionId}.`, risk: 'medium' }, { client });
+  return buildAgreementPreview({ chainId, from: input.from, method: 'closeAction', args: [actionId], decodedArgs: { actionId: actionId.toString() }, summary: `Close Agreement action ${actionId}.`, risk: 'medium' }, agreementDeps(client, deps));
 }

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { encodeAbiParameters, encodeEventTopics, parseAbi, type Address, type Hex } from 'viem';
 import { disputableVotingAbi } from '../../src/abis/disputableVoting.js';
 import { buildIntent } from '../../src/intents.js';
-import { checkReceipt } from '../../src/check-receipt.js';
+import { checkReceipt, ReceiptDivergence } from '../../src/check-receipt.js';
 import type { CheckedTransaction } from '../../src/check-transaction.js';
 import { LOCAL_FORK_SOURCE, type Deployment } from '../../src/deployments.js';
 const address = (n: string) => `0x${n.repeat(40)}` as Address;
@@ -101,8 +101,84 @@ describe('receipt check', () => {
     const deployment: Deployment = { ...d, contracts: { ...d.contracts, KeeperCore: { address: caseTx.to, uupsImplementation: address('9') } } };
     const abi = parseAbi(['event NewPeriod(uint256 indexed _disputeID,uint8 _period)']);
     const topics = encodeEventTopics({ abi, eventName: 'NewPeriod', args: { _disputeID: 3n } }) as [Hex, ...Hex[]];
-    expect(() => checkReceipt(caseTx, deployment, { status: 'success', logs: [{ address: caseTx.to, topics, data: encodeAbiParameters([{ type: 'uint8' }], [3]) }] })).not.toThrow();
-    expect(() => checkReceipt(caseTx, deployment, { status: 'success', logs: [{ address: caseTx.to, topics, data: encodeAbiParameters([{ type: 'uint8' }], [4]) }] })).toThrow('do not match');
+    const txHash = `0x${'a'.repeat(64)}` as Hex, blockHash = `0x${'b'.repeat(64)}` as Hex, otherHash = `0x${'c'.repeat(64)}` as Hex;
+    const period = (value: number, emitter = caseTx.to, disputeTopics = topics, extra: Partial<{ removed: boolean; transactionHash: Hex | null; blockHash: Hex | null }> = {}) =>
+      ({ address: emitter, topics: disputeTopics, data: encodeAbiParameters([{ type: 'uint8' }], [value]), ...extra });
+    // Faithful success (openAppeal -> period 3) with and without tx/block/sender association.
+    expect(() => checkReceipt(caseTx, deployment, { status: 'success', logs: [period(3)] })).not.toThrow();
+    expect(() => checkReceipt(caseTx, deployment, { status: 'success', from: caseTx.from, to: caseTx.to, transactionHash: txHash, blockHash, logs: [period(3, caseTx.to, topics, { removed: false, transactionHash: txHash, blockHash })] })).not.toThrow();
+    // Divergent single pinned event (period 4 instead of 3).
+    expect(() => checkReceipt(caseTx, deployment, { status: 'success', logs: [period(4)] })).toThrow(ReceiptDivergence);
+    try { checkReceipt(caseTx, deployment, { status: 'success', logs: [period(4)] }); throw new Error('expected divergence'); }
+    catch (error) {
+      expect(error).toBeInstanceOf(ReceiptDivergence);
+      const e = error as ReceiptDivergence;
+      expect(e.scope).toBe('period'); expect(e.expected).toBe(3); expect(e.observed).toBe(4); expect(e.coreId).toBe('3');
+    }
+    // Mixed [expected, different] and duplicate [expected, expected] must refuse (not success, not divergence).
+    expect(() => checkReceipt(caseTx, deployment, { status: 'success', logs: [period(3), period(4)] })).toThrow('do not match');
+    expect(() => checkReceipt(caseTx, deployment, { status: 'success', logs: [period(3), period(3)] })).toThrow('do not match');
+    expect(() => checkReceipt(caseTx, deployment, { status: 'success', logs: [period(4), period(1)] })).toThrow('do not match');
+    // Malformed same-topic0 log (alone or alongside expected) and dirty uint8 word / extra topic refuse.
+    const malformed = { address: caseTx.to, topics: [topics[0]], data: '0x' as Hex };
+    expect(() => checkReceipt(caseTx, deployment, { status: 'success', logs: [malformed] })).toThrow('do not match');
+    expect(() => checkReceipt(caseTx, deployment, { status: 'success', logs: [period(3), malformed] })).toThrow('do not match');
+    expect(() => checkReceipt(caseTx, deployment, { status: 'success', logs: [{ address: caseTx.to, topics, data: `0x${'0'.repeat(60)}0103` as Hex }] })).toThrow('do not match');
+    expect(() => checkReceipt(caseTx, deployment, { status: 'success', logs: [{ address: caseTx.to, topics: [...topics, topics[1]!] as [Hex, ...Hex[]], data: period(3).data }] })).toThrow('do not match');
+    expect(() => checkReceipt(caseTx, deployment, { status: 'success', logs: [period(5)] })).toThrow('do not match');
+    // Wrong dispute, wrong emitter, removed log, wrong tx/block hash, non-direct sender, reverted status all refuse.
+    const otherDispute = encodeEventTopics({ abi, eventName: 'NewPeriod', args: { _disputeID: 9n } }) as [Hex, ...Hex[]];
+    expect(() => checkReceipt(caseTx, deployment, { status: 'success', logs: [period(4, caseTx.to, otherDispute)] })).toThrow('do not match');
+    expect(() => checkReceipt(caseTx, deployment, { status: 'success', logs: [period(4, address('7'))] })).toThrow('do not match');
+    expect(() => checkReceipt(caseTx, deployment, { status: 'success', logs: [period(3, caseTx.to, topics, { removed: true })] })).toThrow('do not match');
+    expect(() => checkReceipt(caseTx, deployment, { status: 'success', transactionHash: txHash, blockHash, logs: [period(3, caseTx.to, topics, { transactionHash: otherHash, blockHash })] })).toThrow('do not match');
+    expect(() => checkReceipt(caseTx, deployment, { status: 'success', transactionHash: txHash, blockHash, logs: [period(3, caseTx.to, topics, { transactionHash: txHash, blockHash: otherHash })] })).toThrow('do not match');
+    expect(() => checkReceipt(caseTx, deployment, { status: 'success', from: address('8'), to: caseTx.to, logs: [period(4)] })).toThrow('does not match');
+    expect(() => checkReceipt(caseTx, deployment, { status: 'reverted', logs: [period(4)] })).toThrow('Receipt failed');
+    // case.closeAppeal (expected 4) and case.startVoting (expected 2).
+    const closeTx = { ...caseTx, intent: { kind: 'case.closeAppeal' as const, coreId: '3' } };
+    closeTx.data = buildIntent(closeTx.intent, { collateral: address('4') }).data;
+    expect(() => checkReceipt(closeTx, deployment, { status: 'success', logs: [period(4)] })).not.toThrow();
+    expect(() => checkReceipt(closeTx, deployment, { status: 'success', logs: [period(3)] })).toThrow(ReceiptDivergence);
+    const startTx = { ...caseTx, intent: { kind: 'case.startVoting' as const, actionId: '9', coreId: '3' } };
+    startTx.data = buildIntent(startTx.intent, { collateral: address('4') }).data;
+    expect(() => checkReceipt(startTx, deployment, { status: 'success', logs: [period(2)] })).not.toThrow();
+    try { checkReceipt(startTx, deployment, { status: 'success', logs: [period(3)] }); throw new Error('expected divergence'); }
+    catch (error) {
+      expect(error).toBeInstanceOf(ReceiptDivergence);
+      const e = error as ReceiptDivergence;
+      expect(e.scope).toBe('period'); expect(e.expected).toBe(2); expect(e.observed).toBe(3); expect(e.coreId).toBe('3');
+    }
+    expect(() => checkReceipt(startTx, deployment, { status: 'success', logs: [period(2), period(3)] })).toThrow('do not match');
+    expect(() => checkReceipt(startTx, deployment, { status: 'success', logs: [period(2, caseTx.to, otherDispute)] })).toThrow('do not match');
+    expect(() => checkReceipt(startTx, deployment, { status: 'success', logs: [period(2, address('7'))] })).toThrow('do not match');
+  });
+  it('checks unique pinned NewPhase for court.passPhase and reports eligible divergence', () => {
+    const phaseTx = { ...tx, to: address('6'), contract: 'KeeperSortition', method: 'passPhase', intent: { kind: 'court.passPhase' as const, phase: '0' }, keeperSortition: address('6') };
+    phaseTx.data = buildIntent(phaseTx.intent, { collateral: address('4') }).data;
+    const abi = parseAbi(['event NewPhase(uint8 _phase)']);
+    const topics = encodeEventTopics({ abi, eventName: 'NewPhase' }) as [Hex, ...Hex[]];
+    const phase = (value: number, emitter = address('6')) => ({ address: emitter, topics, data: encodeAbiParameters([{ type: 'uint8' }], [value]) });
+    expect(() => checkReceipt(phaseTx, d, { status: 'success', logs: [phase(1)] })).not.toThrow();
+    try { checkReceipt(phaseTx, d, { status: 'success', logs: [phase(2)] }); throw new Error('expected divergence'); }
+    catch (error) {
+      expect(error).toBeInstanceOf(ReceiptDivergence);
+      const e = error as ReceiptDivergence;
+      expect(e.scope).toBe('phase'); expect(e.expected).toBe(1); expect(e.observed).toBe(2); expect(e.coreId).toBeUndefined();
+    }
+    const reopenTx = { ...phaseTx, intent: { kind: 'court.passPhase' as const, phase: '2' } };
+    reopenTx.data = buildIntent(reopenTx.intent, { collateral: address('4') }).data;
+    expect(() => checkReceipt(reopenTx, d, { status: 'success', logs: [phase(0)] })).not.toThrow();
+    expect(() => checkReceipt(reopenTx, d, { status: 'success', logs: [phase(1)] })).toThrow(ReceiptDivergence);
+    // Mixed, duplicate, malformed, out-of-range, wrong emitter and missing pin all refuse.
+    expect(() => checkReceipt(phaseTx, d, { status: 'success', logs: [phase(1), phase(2)] })).toThrow('do not match');
+    expect(() => checkReceipt(phaseTx, d, { status: 'success', logs: [phase(1), phase(1)] })).toThrow('do not match');
+    expect(() => checkReceipt(phaseTx, d, { status: 'success', logs: [phase(1), { address: address('6'), topics, data: '0x' as Hex }] })).toThrow('do not match');
+    expect(() => checkReceipt(phaseTx, d, { status: 'success', logs: [{ address: address('6'), topics: [...topics, topics[0]] as [Hex, ...Hex[]], data: phase(1).data }] })).toThrow('do not match');
+    expect(() => checkReceipt(phaseTx, d, { status: 'success', logs: [phase(3)] })).toThrow('do not match');
+    expect(() => checkReceipt(phaseTx, d, { status: 'success', logs: [phase(2, address('7'))] })).toThrow('do not match');
+    const { keeperSortition: _removedPin, ...unpinnedPhaseTx } = phaseTx;
+    expect(() => checkReceipt(unpinnedPhaseTx, d, { status: 'success', logs: [phase(1)] })).toThrow('Receipt failed');
   });
   it('requires a matching event emitted by the intended contract', () => {
     expect(() => checkReceipt(tx, d, { status: 'success', logs: [{ address: tx.to, topics, data }] })).not.toThrow();

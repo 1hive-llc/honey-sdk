@@ -7,7 +7,7 @@ export const LOCAL_FORK_SOURCE = { blockNumber: 49449952n, blockHash: '0x2d4f566
 
 export const REVIEWED_FORK_SOURCES = [LOCAL_FORK_SOURCE, { blockNumber: 49504316n, blockHash: '0x6cfe566068c9a218a27b57defd4154bf036e57cfec849ecb519c25e8709e978a' as Hex }] as const;
 
-export type DeploymentLabel = 'production' | 'test-dao' | 'local-fork';
+export type DeploymentLabel = 'production' | 'test-dao' | 'local-fork' | 'test-dao-fork';
 export type ProxyPin = { kernel: Address; appId: Hex; implementation: Address };
 export type ContractPin = { address: Address; proxy?: ProxyPin; uupsImplementation?: Address };
 export type Deployment = {
@@ -38,14 +38,17 @@ export function assertReviewedForkSource(source: { blockNumber: bigint; blockHas
 
 /** Validates deployment data supplied by the operator; this does not establish its provenance. */
 export function validateDeployment(deployment: Deployment): void {
-  if (!['production', 'test-dao', 'local-fork'].includes(deployment.label) || !Number.isSafeInteger(deployment.chainId) || deployment.chainId <= 0) throw new Error('Invalid deployment label or chain ID.');
+  if (!['production', 'test-dao', 'local-fork', 'test-dao-fork'].includes(deployment.label) || !Number.isSafeInteger(deployment.chainId) || deployment.chainId <= 0) throw new Error('Invalid deployment label or chain ID.');
   if (deployment.label === 'local-fork') {
     if (deployment.chainId !== 31337 || !deployment.checkpoint || !deployment.sourceCheckpoint || deployment.checkpoint.blockNumber < deployment.sourceCheckpoint.blockNumber || !hashPattern.test(deployment.checkpoint.blockHash)) throw new Error('Local fork requires chain 31337 and a checkpoint.');
     assertReviewedForkSource(deployment.sourceCheckpoint);
   }
   if (!Object.keys(deployment.contracts).length || !deployment.agreementArbitrators.length) throw new Error('Deployment address list is incomplete.');
   if (deployment.label === 'test-dao' && (deployment.chainId !== 100 || !deployment.checkpoint || deployment.checkpoint.blockNumber < 0n || !hashPattern.test(deployment.checkpoint.blockHash))) throw new Error('Test DAO requires chain 100 and a source checkpoint.');
-  if (deployment.label === 'test-dao') {
+  // Read-only loopback fork of a test DAO: checkpoint is the operator's fork pin, sourceCheckpoint the manifest source block.
+  // Hash equality only shows the node serves those blocks; it does not establish who deployed the contracts.
+  if (deployment.label === 'test-dao-fork' && (deployment.chainId !== 31337 || !deployment.checkpoint || !deployment.sourceCheckpoint || deployment.checkpoint.blockNumber < deployment.sourceCheckpoint.blockNumber || !hashPattern.test(deployment.checkpoint.blockHash) || !hashPattern.test(deployment.sourceCheckpoint.blockHash))) throw new Error('Test DAO fork requires chain 31337, a fork pin and the manifest source block.');
+  if (deployment.label === 'test-dao' || deployment.label === 'test-dao-fork') {
     const production = [ONEHIVE.DAO_KERNEL, ONEHIVE.CONVICTION_VOTING, ONEHIVE.DISPUTABLE_VOTING, ONEHIVE.AGREEMENT, TOKENS.HNY];
     const pinned = [...Object.values(deployment.contracts).flatMap(pin => [pin.address, ...(pin.proxy ? [pin.proxy.kernel] : [])]), ...Object.values(deployment.tokens ?? {}).filter(address => same(address, TOKENS.HNY))];
     if (pinned.some(address => production.some(p => same(address, p)))) throw new Error('Production contract cannot be bound as test-dao.');

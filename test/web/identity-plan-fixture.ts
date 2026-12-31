@@ -143,10 +143,12 @@ function model(options: Options = {}) {
       switch (method) {
         case 'eth_chainId': return '0x64';
         case 'eth_getTransactionReceipt': return {
+          transactionHash: params[0], from, to: options.mined!.batch ? from : ledger,
           status: '0x1', gasUsed: '0x10000', blockHash: options.mined!.blockHash ?? block.hash,
           blockNumber: toHex(block.number), logs: [options.mined!.log]
         };
         case 'eth_getTransactionByHash': return {
+          hash: params[0],
           from, to: options.mined!.batch ? from : ledger, input: options.mined!.batch ? '0x' : options.mined!.data,
           value: '0x0', blockHash: options.mined!.blockHash ?? block.hash
         };

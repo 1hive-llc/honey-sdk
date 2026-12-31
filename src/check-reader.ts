@@ -5,7 +5,8 @@ import { convictionVotingAbi } from './abis/convictionVoting.js';
 import { IDENTITY_BOND, identityArbitratorAbi, identityManagerAbi, identityRegistryAbi, identityStakeAbi } from './identity-abis.js';
 import { erc20Abi } from './abis/erc20.js';
 import { disputableVotingAbi } from './abis/disputableVoting.js';
-import { adapterAbi, classicAbi, coreAbi, readHiddenVotes, sortitionAbi } from './kleros-abis.js';
+import { adapterAbi, blockhashRngAbi, classicAbi, coreAbi, readHiddenVotes, sortitionAbi } from './kleros-abis.js';
+import { agreementChallengeStates } from './abis/agreement.js';
 import { deploymentReader, type Deployment } from './deployments.js';
 import { celesteDisputeManagerAbi } from './abis/celesteDisputeManager.js';
 import type { CheckReader } from './check-transaction.js';
@@ -73,6 +74,60 @@ export function checkReader(client: PublicClient, deployment: Deployment, prior:
       const dispute = await client.readContract({ address: core, abi: coreAbi, functionName: 'disputes', args: [coreId], blockNumber });
       if (!deployment.agreementArbitrators.some(a => a.toLowerCase() === dispute[1].toLowerCase())) throw new Error('Disputes arbitrator mismatch.');
       return dispute[2];
+    },
+    sortitionRng: (sortition, blockNumber) => client.readContract({ address: sortition, abi: sortitionAbi, functionName: 'rng', blockNumber }),
+    rngConsumer: (rng, blockNumber) => client.readContract({ address: rng, abi: blockhashRngAbi, functionName: 'consumer', blockNumber }),
+    async juryDrawState({ sortition, rng, core, coreId }, blockNumber) {
+      const read = <F extends 'phase' | 'lastPhaseChange' | 'minStakingTime' | 'disputesWithoutJurors'>(functionName: F) => client.readContract({ address: sortition, abi: sortitionAbi, functionName, blockNumber });
+      const [header, phase, lastPhaseChange, minStakingTime, disputesWithoutJurors, randomnessReady, randomnessReadyAt] = await Promise.all([
+        client.getBlock({ blockNumber }), read('phase'), read('lastPhaseChange'), read('minStakingTime'), read('disputesWithoutJurors'),
+        client.readContract({ address: rng, abi: blockhashRngAbi, functionName: 'isRandomnessReady', blockNumber }),
+        client.readContract({ address: rng, abi: blockhashRngAbi, functionName: 'getRandomnessReadyTimestamp', blockNumber })
+      ]);
+      if (header.number !== blockNumber) throw new Error('Jury draw block is unavailable.');
+      const court = { timestamp: header.timestamp, phase, lastPhaseChange, minStakingTime, disputesWithoutJurors, randomnessReady, randomnessReadyAt };
+      if (coreId === undefined) return { court };
+      const [dispute, rounds, paused, pauseGraceEnd] = await Promise.all([
+        client.readContract({ address: core, abi: coreAbi, functionName: 'disputes', args: [coreId], blockNumber }),
+        client.readContract({ address: core, abi: coreAbi, functionName: 'getNumberOfRounds', args: [coreId], blockNumber }),
+        client.readContract({ address: core, abi: coreAbi, functionName: 'arbitrationPaused', blockNumber }),
+        client.readContract({ address: core, abi: coreAbi, functionName: 'arbitrationPauseGracePeriodEnd', blockNumber })
+      ]);
+      if (rounds === 0n) throw new Error('Keeper case has no round.');
+      const round = await client.readContract({ address: core, abi: coreAbi, functionName: 'getRoundInfo', args: [coreId, rounds - 1n], blockNumber });
+      // The round's own court parameters, as passPeriod reads them (not the court's latest).
+      const params = await client.readContract({ address: core, abi: coreAbi, functionName: 'getAdditionalCourtParams', args: [dispute[0], round.courtParamsIndex], blockNumber });
+      return { court, case: { paused, pauseGraceEnd, period: dispute[2], currentRound: rounds - 1n, drawn: BigInt(round.drawnJurors.length), nbVotes: round.nbVotes,
+        lastPeriodChange: dispute[4], evidenceTime: params.timesPerPeriod[0], hiddenVotes: params.hiddenVotes } };
+    },
+    async checkHoneyCase(actionId, coreId, blockNumber) {
+      const agreement = deployment.contracts.Agreement?.address, conviction = deployment.contracts.ConvictionVoting?.address, core = deployment.contracts.KeeperCore?.address, honey = deployment.contracts.Honey?.address;
+      if (!agreement || !conviction || !core || !honey) throw new Error('Keeper case deployment is incomplete.');
+      const fail = () => { throw new Error('Keeper case is not the mapped Honey dispute.'); };
+      const eq = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+      const [linkedApp, linkedId, , setting, submitter, closed, , challengeId, active] = await client.readContract({ address: agreement, abi: agreementAbi, functionName: 'getAction', args: [actionId], blockNumber });
+      if (!eq(linkedApp, conviction) || !challengeId || /^0x0{40}$/i.test(submitter) || closed || !active) fail();
+      const [proposal, [adapter], challenge] = await Promise.all([
+        client.readContract({ address: conviction, abi: convictionVotingAbi, functionName: 'getProposal', args: [linkedId], blockNumber }),
+        client.readContract({ address: agreement, abi: agreementResolutionAbi, functionName: 'getSetting', args: [setting], blockNumber }),
+        client.readContract({ address: agreement, abi: agreementAbi, functionName: 'getChallenge', args: [challengeId], blockNumber })
+      ]);
+      if (proposal[6] !== actionId || !deployment.agreementArbitrators.some(a => eq(a, adapter)) || challenge[0] !== actionId || agreementChallengeStates[challenge[5]] !== 'Disputed') fail();
+      const localId = challenge[8];
+      const [adapterCore, adapterAgreement, adapterHoney, mapped, back] = await Promise.all([
+        client.readContract({ address: adapter, abi: adapterAbi, functionName: 'core', blockNumber }),
+        client.readContract({ address: adapter, abi: adapterAbi, functionName: 'agreement', blockNumber }),
+        client.readContract({ address: adapter, abi: adapterAbi, functionName: 'honey', blockNumber }),
+        client.readContract({ address: adapter, abi: adapterAbi, functionName: 'disputes', args: [localId], blockNumber }),
+        client.readContract({ address: adapter, abi: adapterAbi, functionName: 'agreementDisputeByCore', args: [coreId], blockNumber })
+      ]);
+      if (!eq(adapterCore, core) || !eq(adapterAgreement, agreement) || !eq(adapterHoney, honey) || !mapped[2] || mapped[3] || mapped[0] !== coreId || back !== localId) fail();
+      const [dispute, rounds, coreHoney] = await Promise.all([
+        client.readContract({ address: core, abi: coreAbi, functionName: 'disputes', args: [coreId], blockNumber }),
+        client.readContract({ address: core, abi: coreAbi, functionName: 'getNumberOfRounds', args: [coreId], blockNumber }),
+        client.readContract({ address: core, abi: coreAbi, functionName: 'pinakion', blockNumber })
+      ]);
+      if (!eq(dispute[1], adapter) || dispute[3] || rounds !== 1n || !eq(coreHoney, honey)) fail();
     },
     async checkBallotBinding(coreId, roundId, blockNumber) {
       const core = deployment.contracts.KeeperCore?.address, kit = deployment.contracts.DisputeKit?.address;
@@ -312,6 +367,14 @@ export function checkReader(client: PublicClient, deployment: Deployment, prior:
       } else if (intent.kind === 'keeper.applyQueued') {
         const module = await this.keeperSortition(blockNumber);
         read = { to: module, data: encodeFunctionData({ abi: sortitionAbi, functionName: 'delayedStakeReadIndex' }), decode: bytes => decodeFunctionResult({ abi: sortitionAbi, functionName: 'delayedStakeReadIndex', data: bytes }) };
+      } else if (intent.kind === 'court.passPhase') {
+        read = { to: tx.to, data: encodeFunctionData({ abi: sortitionAbi, functionName: 'phase' }), decode: bytes => BigInt(decodeFunctionResult({ abi: sortitionAbi, functionName: 'phase', data: bytes })) };
+      } else if (intent.kind === 'case.draw') {
+        const rounds = await client.readContract({ address: tx.to, abi: coreAbi, functionName: 'getNumberOfRounds', args: [BigInt(intent.coreId)], blockNumber });
+        if (rounds === 0n) throw new Error('Keeper case has no round.');
+        read = { to: tx.to, data: encodeFunctionData({ abi: coreAbi, functionName: 'getRoundInfo', args: [BigInt(intent.coreId), rounds - 1n] }), decode: bytes => BigInt(decodeFunctionResult({ abi: coreAbi, functionName: 'getRoundInfo', data: bytes }).drawnJurors.length) };
+      } else if (intent.kind === 'case.startVoting') {
+        read = { to: tx.to, data: encodeFunctionData({ abi: coreAbi, functionName: 'disputes', args: [BigInt(intent.coreId)] }), decode: bytes => BigInt(decodeFunctionResult({ abi: coreAbi, functionName: 'disputes', data: bytes })[2]) };
       } else if (intent.kind === 'case.openAppeal' || intent.kind === 'case.closeAppeal') {
         read = { to: tx.to, data: encodeFunctionData({ abi: coreAbi, functionName: 'disputes', args: [BigInt(intent.coreId)] }), decode: bytes => BigInt(decodeFunctionResult({ abi: coreAbi, functionName: 'disputes', data: bytes })[2]) };
       } else if (intent.kind === 'case.deliverRuling') {

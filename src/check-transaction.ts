@@ -1,6 +1,19 @@
-import { isAddress, zeroAddress, type Address, type Hex } from 'viem';
+import { isAddress, keccak256, zeroAddress, type Address, type Hex } from 'viem';
+import { caseDrawStep, courtDrawStep, courtReopenStep, type CaseDrawState, type CourtDrawState } from './web/jury-draw.js';
 import { buildIntent, type Intent } from './intents.js';
 import { verifyDeployment, type Deployment, type DeploymentReader } from './deployments.js';
+import { reviewedPublicCourtPin } from './web/public-court-pin.js';
+
+export type PrivateForkBinding = {
+  mode: 'private';
+  label: 'test-dao-fork';
+  chainId: 31337;
+  account: Address;
+  sourceCheckpoint: { blockNumber: bigint | number | string; blockHash: string };
+  forkCheckpoint: { blockNumber: bigint | number | string; blockHash: string };
+  /** Trusted runtime pin of the Keeper randomness source (BlockhashRNG runtime code hash). Without it no draw step is offered. */
+  drawRng?: { address: Address; codeHash: Hex };
+};
 
 export type Simulation = { success: boolean; gas: bigint; effects?: { before: bigint; after: bigint; expected?: bigint } };
 export type CheckReader = DeploymentReader & {
@@ -19,16 +32,35 @@ export type CheckReader = DeploymentReader & {
   checkAgreementStakeBinding?(block: bigint): Promise<void>;
   casePeriod(coreId: bigint, block: bigint): Promise<number>;
   checkBallotBinding(coreId: bigint, roundId: bigint, block: bigint): Promise<void>;
+  /** Same link checks as queryCaseActions: Agreement action -> disputed challenge -> pinned adapter -> exactly this core dispute (round 0). Throws otherwise. */
+  checkHoneyCase?(actionId: bigint, coreId: bigint, block: bigint): Promise<void>;
+  /** SortitionModule.rng() of the pinned module at a block. */
+  sortitionRng?(sortition: Address, block: bigint): Promise<Address>;
+  /** BlockhashRNG.consumer() at a block. */
+  rngConsumer?(rng: Address, block: bigint): Promise<Address>;
+  /** Global draw state, and the case state when coreId is given, all at one block. */
+  juryDrawState?(input: { sortition: Address; rng: Address; core: Address; coreId?: bigint }, block: bigint): Promise<{ court: CourtDrawState; case?: CaseDrawState }>;
   requiredApproval(intent: Intent, sender: Address, spender: Address, block: bigint): Promise<{ required: bigint; allowance: bigint; token?: Address }>;
   proposalSequence?(intent: Intent, sender: Address, block: bigint): Promise<{ steps: Array<{ intent: Intent; to: Address; data: Hex; gas: bigint }>; collateral: bigint; reused?: boolean }>;
 };
 export type CheckedTransaction = { calls?: {intent:Intent;to:Address;data:Hex}[]; deployment: Deployment['label']; from: Address; to: Address; data: Hex; value: '0'; intent: Intent; fundingIntent?: Intent; keeperSortition?: Address; collateralAtRisk?: string; collateralToken?: Address; expectedStake?: string; contract: string; method: string; simulation: { blockNumber: string; blockHash: Hex; gas: string; status: 'success' } };
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+type Pin = { blockNumber: bigint | number | string; blockHash: string };
+const samePin = (a: Pin | undefined, b: Pin | undefined) => Boolean(a && b && typeof a.blockHash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(a.blockHash) && BigInt(a.blockNumber) === BigInt(b.blockNumber) && same(a.blockHash, b.blockHash));
+/** Private governance mode (off by default): only a server-supplied binding naming this exact test-dao-fork 31337
+ * source and fork pins and this exact sender. Anything missing or different is refused like any other deployment. */
+function verifiedPrivateFork(input: { from: Address; deployment: Deployment; privateFork?: PrivateForkBinding }) {
+  const p = input.privateFork, d = input.deployment;
+  if (!p || typeof p !== 'object' || p.mode !== 'private' || p.label !== 'test-dao-fork' || p.chainId !== 31337) return false;
+  if (d.label !== 'test-dao-fork' || d.chainId !== 31337 || !samePin(p.sourceCheckpoint, d.sourceCheckpoint) || !samePin(p.forkCheckpoint, d.checkpoint)) return false;
+  return typeof p.account === 'string' && isAddress(p.account) && isAddress(input.from) && same(p.account, input.from);
+}
 
 /** Build and check a transaction. Throws whenever required evidence is unavailable or mismatched. */
-export async function checkTransaction(input: { intent: unknown; fundingIntent?: unknown; from: Address; deployment: Deployment; gasCap: bigint; reader: CheckReader }): Promise<CheckedTransaction> {
+export async function checkTransaction(input: { intent: unknown; fundingIntent?: unknown; from: Address; deployment: Deployment; gasCap: bigint; reader: CheckReader; privateFork?: PrivateForkBinding; /** Server-side opt-in for verified public test-dao court progression checks. Never set from request input. */ publicCourt?: 'web' }): Promise<CheckedTransaction> {
   const { reader, deployment } = input;
-  if (!((deployment.label === 'local-fork' && deployment.chainId === 31337) || (deployment.label === 'test-dao' && deployment.chainId === 100))) throw new Error('Signing requires a validated local fork or test DAO.');
+  const privateFork = verifiedPrivateFork(input);
+  if (!((deployment.label === 'local-fork' && deployment.chainId === 31337) || (deployment.label === 'test-dao' && deployment.chainId === 100) || privateFork)) throw new Error('Signing requires a validated local fork or test DAO.');
   if (!isAddress(input.from) || same(input.from, zeroAddress)) throw new Error('A valid sender is required.');
   if (typeof input.gasCap !== 'bigint' || input.gasCap <= 0n) throw new Error('A positive gas cap is required.');
   const collateral = deployment.collateralSpender;
@@ -59,7 +91,7 @@ export async function checkTransaction(input: { intent: unknown; fundingIntent?:
   }
   const target = keeperSortition ? { address: keeperSortition } : listed!;
   if (built.intent.kind === 'keeper.collect' && !same(built.intent.account, input.from)) throw new Error('A held amount can only be collected to its own wallet.');
-  if (deployment.label === 'test-dao') {
+  if (deployment.label === 'test-dao' || privateFork) {
     const agreement = deployment.contracts.Agreement?.address;
     if (!agreement || await verifyDeployment(deployment, agreement, block.number, reader) !== 'Agreement') throw new Error('Agreement deployment binding is unavailable.');
     if (!reader.currentAgreementArbitrator) throw new Error('Agreement arbitrator is unavailable.');
@@ -184,11 +216,46 @@ export async function checkTransaction(input: { intent: unknown; fundingIntent?:
     if (!reader.checkKeeperQueue || !keeperSortition) throw new Error('Waiting Keeper changes could not be checked.');
     await reader.checkKeeperQueue(keeperSortition, BigInt(built.intent.iterations), block.number);
   }
+  if (built.intent.kind === 'court.passPhase' || built.intent.kind === 'case.draw' || built.intent.kind === 'case.startVoting') {
+    // Private mode, or server-side web opt-in matching the reviewed public test-dao court pin.
+    const publicPin = !privateFork && input.publicCourt === 'web' ? reviewedPublicCourtPin(deployment) : undefined;
+    if (!privateFork && !publicPin) throw new Error('Jury draw steps are only available on a verified court binding.');
+    const pin = privateFork ? input.privateFork?.drawRng : { address: publicPin!.rng, codeHash: publicPin!.rngCodeHash };
+    const core = deployment.contracts.KeeperCore?.address;
+    if (!pin || typeof pin.address !== 'string' || !isAddress(pin.address) || same(pin.address, zeroAddress) || typeof pin.codeHash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(pin.codeHash) || !reader.sortitionRng || !reader.rngConsumer || !reader.juryDrawState) throw new Error('Jury draw randomness is not a supported pinned source.');
+    if (!core || !deployment.checkpoint) throw new Error('Keeper deployment checkpoint is missing.');
+    if (await verifyDeployment(deployment, core, block.number, reader) !== 'KeeperCore') throw new Error('Keeper core is not verified.');
+    const [pinned, current] = await Promise.all([reader.keeperSortition(deployment.checkpoint.blockNumber), reader.keeperSortition(block.number)]);
+    if (!same(pinned, current) || (publicPin && !same(pinned, publicPin.sortitionModule))) throw new Error('Keeper module mismatch.');
+    const [rngAtPin, rngNow] = await Promise.all([reader.sortitionRng(pinned, deployment.checkpoint.blockNumber), reader.sortitionRng(pinned, block.number)]);
+    if (!same(rngAtPin, pin.address) || !same(rngNow, pin.address)) throw new Error('Jury draw randomness source changed.');
+    // Public: verify RNG runtime code and consumer link at BOTH the reviewed source checkpoint and the current block.
+    for (const codeBlock of publicPin ? [...new Set([deployment.checkpoint.blockNumber, block.number])] : [block.number]) {
+      const rngCode = await reader.getCode(pin.address, codeBlock);
+      if (!rngCode || rngCode === '0x' || !same(keccak256(rngCode), pin.codeHash)) throw new Error('Jury draw randomness code does not match the pinned source.');
+      if (!same(await reader.rngConsumer(pin.address, codeBlock), pinned)) throw new Error('Jury draw randomness consumer mismatch.');
+    }
+    const coreId = built.intent.kind === 'court.passPhase' ? undefined : BigInt(built.intent.coreId);
+    if (built.intent.kind !== 'court.passPhase') {
+      if (!reader.checkHoneyCase) throw new Error('Keeper case binding is unavailable.');
+      await reader.checkHoneyCase(BigInt(built.intent.actionId), BigInt(built.intent.coreId), block.number);
+    }
+    const state = await reader.juryDrawState({ sortition: pinned, rng: pin.address, core, ...(coreId !== undefined ? { coreId } : {}) }, block.number);
+    if (coreId !== undefined && !state.case) throw new Error('Jury draw case state is unavailable.');
+    const step = coreId === undefined ? courtDrawStep(state.court) : caseDrawStep(state.court, state.case!);
+    const due = built.intent.kind === 'court.passPhase' ? step.step === 'pass-phase' && String(step.from) === built.intent.phase : built.intent.kind === 'case.draw' ? step.step === 'draw' : step.step === 'start-voting';
+    if (built.intent.kind === 'court.passPhase' && built.intent.phase === '2') {
+      // Reopen-staking uses the dedicated court helper (exact phase 2, zero disputesWithoutJurors, no timeout branch).
+      const reopen = courtReopenStep(state.court);
+      if (reopen.step !== 'reopen-staking') throw new Error(`Jury draw step is not due: ${reopen.reason}.`);
+    } else if (!due) throw new Error(`Jury draw step is not due: ${step.step === 'wait' ? `waiting for ${step.reason}` : step.step === 'none' ? step.reason : step.step}.`);
+    keeperSortition = pinned;
+  }
   const tx = { from: input.from, to: target.address, data: built.data, value: 0n };
   const simulation = await reader.simulate(tx, block.number, built.intent, fundingSimulation);
   if (!simulation || simulation.success !== true || typeof simulation.gas !== 'bigint' || simulation.gas <= 0n || simulation.gas > input.gasCap) throw new Error('Simulation failed, was not run, or exceeded the gas cap.');
   const intent = built.intent;
-  if (intent.kind === 'agreement.retrieve' || intent.kind === 'legacyKeeper.advanceClock' || intent.kind === 'legacyKeeper.unstake' || intent.kind === 'identity.defendApplication' || intent.kind === 'identity.challengeMember' || intent.kind === 'identity.defendMember' || intent.kind === 'identity.defaultMember' || intent.kind === 'identity.resolveMember' || intent.kind === 'identity.apply' || intent.kind === 'identity.finalize' || intent.kind === 'identity.challengeApplication' || intent.kind === 'identity.defaultApplication' || intent.kind === 'identity.resolveApplication' || intent.kind === 'decision.execute' || intent.kind === 'conviction.execute' || intent.kind === 'conviction.cancel' || intent.kind === 'keeper.ballot' || intent.kind === 'keeper.stake' || intent.kind === 'keeper.collect' || intent.kind === 'keeper.applyQueued' || intent.kind === 'case.openAppeal' || intent.kind === 'case.closeAppeal' || intent.kind === 'case.deliverRuling' || intent.kind === 'case.settleRewards' || intent.kind === 'agreement.sign' || intent.kind === 'agreement.close' || intent.kind === 'agreement.settle' || intent.kind === 'agreement.resolve' || intent.kind === 'agreement.dispute' || intent.kind === 'legacyKeeper.stake' || intent.kind === 'conviction.stake' || intent.kind === 'conviction.stakeAll' || intent.kind === 'conviction.withdraw' || intent.kind === 'conviction.withdrawAll' || intent.kind === 'decision.vote' || intent.kind === 'decision.voteRepresentative' || intent.kind === 'agreement.challenge' || intent.kind === 'decision.newVote' || (intent.kind === 'conviction.addProposal' || intent.kind === 'conviction.addSignalingProposal') || intent.kind === 'token.approve' || intent.kind === 'token.swapApproval' || intent.kind === 'token.legacyApproval' || intent.kind === 'swap.exactInput' || intent.kind === 'swap.exactOutput' || intent.kind === 'identity.fundFee' || intent.kind === 'identity.deposit' || intent.kind === 'identity.approveManager') {
+  if (intent.kind === 'agreement.retrieve' || intent.kind === 'legacyKeeper.advanceClock' || intent.kind === 'legacyKeeper.unstake' || intent.kind === 'identity.defendApplication' || intent.kind === 'identity.challengeMember' || intent.kind === 'identity.defendMember' || intent.kind === 'identity.defaultMember' || intent.kind === 'identity.resolveMember' || intent.kind === 'identity.apply' || intent.kind === 'identity.finalize' || intent.kind === 'identity.challengeApplication' || intent.kind === 'identity.defaultApplication' || intent.kind === 'identity.resolveApplication' || intent.kind === 'decision.execute' || intent.kind === 'conviction.execute' || intent.kind === 'conviction.cancel' || intent.kind === 'keeper.ballot' || intent.kind === 'keeper.stake' || intent.kind === 'keeper.collect' || intent.kind === 'keeper.applyQueued' || intent.kind === 'case.openAppeal' || intent.kind === 'case.closeAppeal' || intent.kind === 'case.deliverRuling' || intent.kind === 'case.settleRewards' || intent.kind === 'agreement.sign' || intent.kind === 'agreement.close' || intent.kind === 'agreement.settle' || intent.kind === 'agreement.resolve' || intent.kind === 'agreement.dispute' || intent.kind === 'legacyKeeper.stake' || intent.kind === 'conviction.stake' || intent.kind === 'conviction.stakeAll' || intent.kind === 'conviction.withdraw' || intent.kind === 'conviction.withdrawAll' || intent.kind === 'decision.vote' || intent.kind === 'decision.voteRepresentative' || intent.kind === 'agreement.challenge' || intent.kind === 'decision.newVote' || (intent.kind === 'conviction.addProposal' || intent.kind === 'conviction.addSignalingProposal') || intent.kind === 'token.approve' || intent.kind === 'token.swapApproval' || intent.kind === 'token.legacyApproval' || intent.kind === 'swap.exactInput' || intent.kind === 'swap.exactOutput' || intent.kind === 'identity.fundFee' || intent.kind === 'identity.deposit' || intent.kind === 'identity.approveManager' || intent.kind === 'court.passPhase' || intent.kind === 'case.draw' || intent.kind === 'case.startVoting') {
     const e = simulation.effects;
     if (!e || typeof e.before !== 'bigint' || typeof e.after !== 'bigint') throw new Error('Expected effect was not checked.');
     let expected = false;
@@ -200,6 +267,9 @@ export async function checkTransaction(input: { intent: unknown; fundingIntent?:
     if (intent.kind === 'case.openAppeal') expected = e.before === 2n && e.after === 3n;
     if (intent.kind === 'case.closeAppeal') expected = e.before === 3n && e.after === 4n;
     if (intent.kind === 'case.deliverRuling' || intent.kind === 'agreement.close') expected = e.before === 0n && e.after === 1n;
+    if (intent.kind === 'court.passPhase') expected = intent.phase === '2' ? e.before === 2n && e.after === 0n : e.before === BigInt(intent.phase) && e.after === e.before + 1n;
+    if (intent.kind === 'case.draw') expected = e.after > e.before && e.after - e.before <= BigInt(intent.iterations);
+    if (intent.kind === 'case.startVoting') expected = e.before === 0n && e.after === 2n;
     if (intent.kind === 'case.settleRewards') expected = e.after > e.before && e.after - e.before <= BigInt(intent.iterations);
     if (intent.kind === 'agreement.sign') expected = e.after === BigInt(intent.settingId);
     if (intent.kind === 'agreement.settle') expected = e.before === 0n && e.after === 1n;

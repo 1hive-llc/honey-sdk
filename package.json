@@ -55,13 +55,13 @@
       "types": "./dist/abis/convictionVoting.d.ts",
       "import": "./dist/abis/convictionVoting.js"
     },
-    "./abis/disputableVoting.locked-placeholder": {
-      "types": "./dist/abis/disputableVoting.locked-placeholder.d.ts",
-      "import": "./dist/abis/disputableVoting.locked-placeholder.js"
-    },
     "./abis/disputableVoting": {
       "types": "./dist/abis/disputableVoting.d.ts",
       "import": "./dist/abis/disputableVoting.js"
+    },
+    "./abis/disputableVoting.locked-placeholder": {
+      "types": "./dist/abis/disputableVoting.locked-placeholder.d.ts",
+      "import": "./dist/abis/disputableVoting.locked-placeholder.js"
     },
     "./abis/erc20": {
       "types": "./dist/abis/erc20.d.ts",
@@ -87,13 +87,13 @@
       "types": "./dist/addresses.d.ts",
       "import": "./dist/addresses.js"
     },
-    "./agreement-collateral-plan": {
-      "types": "./dist/agreement-collateral-plan.d.ts",
-      "import": "./dist/agreement-collateral-plan.js"
-    },
     "./agreement": {
       "types": "./dist/agreement.d.ts",
       "import": "./dist/agreement.js"
+    },
+    "./agreement-collateral-plan": {
+      "types": "./dist/agreement-collateral-plan.d.ts",
+      "import": "./dist/agreement-collateral-plan.js"
     },
     "./amounts": {
       "types": "./dist/amounts.d.ts",
@@ -115,13 +115,13 @@
       "types": "./dist/check-transaction.d.ts",
       "import": "./dist/check-transaction.js"
     },
-    "./conviction-math": {
-      "types": "./dist/conviction-math.d.ts",
-      "import": "./dist/conviction-math.js"
-    },
     "./conviction": {
       "types": "./dist/conviction.d.ts",
       "import": "./dist/conviction.js"
+    },
+    "./conviction-math": {
+      "types": "./dist/conviction-math.d.ts",
+      "import": "./dist/conviction-math.js"
     },
     "./deployments": {
       "types": "./dist/deployments.d.ts",
@@ -259,13 +259,13 @@
       "types": "./dist/onehive/tools/governance.d.ts",
       "import": "./dist/onehive/tools/governance.js"
     },
-    "./onehive/tools/honey-proposals": {
-      "types": "./dist/onehive/tools/honey-proposals.d.ts",
-      "import": "./dist/onehive/tools/honey-proposals.js"
-    },
     "./onehive/tools/honey": {
       "types": "./dist/onehive/tools/honey.d.ts",
       "import": "./dist/onehive/tools/honey.js"
+    },
+    "./onehive/tools/honey-proposals": {
+      "types": "./dist/onehive/tools/honey-proposals.d.ts",
+      "import": "./dist/onehive/tools/honey-proposals.js"
     },
     "./onehive/tools/kleros": {
       "types": "./dist/onehive/tools/kleros.d.ts",
@@ -311,6 +311,10 @@
       "types": "./dist/web/decision-preview.d.ts",
       "import": "./dist/web/decision-preview.js"
     },
+    "./web/draw-trust": {
+      "types": "./dist/web/draw-trust.d.ts",
+      "import": "./dist/web/draw-trust.js"
+    },
     "./web/escalation": {
       "types": "./dist/web/escalation.d.ts",
       "import": "./dist/web/escalation.js"
@@ -323,13 +327,13 @@
       "types": "./dist/web/identity-flow.d.ts",
       "import": "./dist/web/identity-flow.js"
     },
-    "./web/jury-timing": {
-      "types": "./dist/web/jury-timing.d.ts",
-      "import": "./dist/web/jury-timing.js"
-    },
     "./web/jury": {
       "types": "./dist/web/jury.d.ts",
       "import": "./dist/web/jury.js"
+    },
+    "./web/jury-timing": {
+      "types": "./dist/web/jury-timing.d.ts",
+      "import": "./dist/web/jury-timing.js"
     },
     "./web/keeper": {
       "types": "./dist/web/keeper.d.ts",
@@ -355,13 +359,13 @@
       "types": "./dist/web/shared-policy.d.ts",
       "import": "./dist/web/shared-policy.js"
     },
-    "./web/stake-allowance": {
-      "types": "./dist/web/stake-allowance.d.ts",
-      "import": "./dist/web/stake-allowance.js"
-    },
     "./web/stake": {
       "types": "./dist/web/stake.d.ts",
       "import": "./dist/web/stake.js"
+    },
+    "./web/stake-allowance": {
+      "types": "./dist/web/stake-allowance.d.ts",
+      "import": "./dist/web/stake-allowance.js"
     },
     "./web/subgraph": {
       "types": "./dist/web/subgraph.d.ts",
@@ -370,6 +374,11 @@
     "./web/vote-policy": {
       "types": "./dist/web/vote-policy.d.ts",
       "import": "./dist/web/vote-policy.js"
+    }
+  },
+  "overrides": {
+    "viem": {
+      "ws": "8.23.4"
     }
   }
 }
