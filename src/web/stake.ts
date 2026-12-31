@@ -29,6 +29,9 @@ function view(s: Snapshot, adapter: Address, core: Address, court: bigint, accou
   const eligible = s.read(eligibilityAbi, eligibility, 'isEligible', [account, court]) &&
     (nft === zeroAddress || s.read(erc20Abi, nft, 'balanceOf', [account]) > 0n);
   const [total, locked, current] = s.read(sortitionAbi, module, 'getJurorBalance', [account, court]);
+  const maxStakePerJuror = s.read(sortitionAbi, module, 'maxStakePerJuror', []);
+  const maxTotalStaked = s.read(sortitionAbi, module, 'maxTotalStaked', []);
+  const totalStaked = s.read(sortitionAbi, module, 'totalStaked', []);
   const symbol = includeToken ? s.read(erc20Abi, honey, 'symbol', []) : undefined;
   if (symbol !== undefined && !/^[a-zA-Z0-9._-]{1,16}$/.test(symbol)) throw new QueryFailure('unavailable');
   const balance = s.read(erc20Abi, honey, 'balanceOf', [account]);
@@ -45,6 +48,7 @@ function view(s: Snapshot, adapter: Address, core: Address, court: bigint, accou
   }
   return { account, courtId: String(court), blockHash: s.block.blockHash, block: s.block.blockNumber,
     currentStakeRaw: String(current), totalStakeRaw: String(total), totalLockedRaw: String(locked), minimumStakeRaw: String(minimum),
+    maxStakePerJurorRaw: String(maxStakePerJuror), maxTotalStakedRaw: String(maxTotalStaked), totalStakedRaw: String(totalStaked),
     ...(symbol === undefined ? {} : { token: { symbol, decimals: 18 }, queuedStakeRaw }), balanceRaw: String(balance), allowanceRaw: String(allowance), eligible, canPreview };
 }
 
@@ -93,6 +97,9 @@ export async function withStakeSnapshot<T>(p: Profile, input: StakeRead & { bloc
         {to:module,data:encodeFunctionData({abi:sortitionAbi,functionName:'getJurorBalance',args:[account,id]})},
         {to:module,data:encodeFunctionData({abi:sortitionAbi,functionName:'delayedStakeReadIndex',args:[]})},
         {to:module,data:encodeFunctionData({abi:sortitionAbi,functionName:'delayedStakeWriteIndex',args:[]})},
+        {to:module,data:encodeFunctionData({abi:sortitionAbi,functionName:'maxStakePerJuror',args:[]})},
+        {to:module,data:encodeFunctionData({abi:sortitionAbi,functionName:'maxTotalStaked',args:[]})},
+        {to:module,data:encodeFunctionData({abi:sortitionAbi,functionName:'totalStaked',args:[]})},
         {to:eligibility,data:encodeFunctionData({abi:eligibilityAbi,functionName:'isEligible',args:[account,id]})}
       ];
       if(nft!==zeroAddress) next.push({to:nft,data:encodeFunctionData({abi:erc20Abi,functionName:'balanceOf',args:[account]})});
@@ -106,7 +113,15 @@ export async function withStakeSnapshot<T>(p: Profile, input: StakeRead & { bloc
       return await evaluate(current, s, core, courtId, account, hash);
     } catch (error) {
       if (!(error instanceof MissingRead)) {
-        if (isPreview && error instanceof CourtError) throw new QueryFailure('stake-not-ready');
+        if (isPreview && error instanceof CourtError) {
+          const code: QueryFailure['code'] = ({
+            'Juror stake cap exceeded.': 'stake-juror-cap',
+            'Total stake cap exceeded.': 'stake-total-cap',
+            'Core asset operations are paused.': 'stake-paused',
+            'Wallet has reached the maximum number of court paths.': 'stake-court-limit',
+          } as Partial<Record<string, QueryFailure['code']>>)[error.message] ?? 'stake-not-ready';
+          throw new QueryFailure(code);
+        }
         throw error;
       }
       if (calls.length >= 256) throw new QueryFailure('unavailable');
