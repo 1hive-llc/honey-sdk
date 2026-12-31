@@ -375,5 +375,10 @@
       "types": "./dist/web/vote-policy.d.ts",
       "import": "./dist/web/vote-policy.js"
     }
+  },
+  "overrides": {
+    "viem": {
+      "ws": "8.23.4"
+    }
   }
 }
