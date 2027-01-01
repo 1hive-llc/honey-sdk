@@ -1,6 +1,6 @@
-import { decodeFunctionResult, encodeFunctionData, getAddress, parseAbi, type Address, type Hex } from 'viem';
+import { decodeFunctionResult, encodeFunctionData, getAddress, parseAbi, zeroAddress, zeroHash, type Address, type Hex } from 'viem';
 import { erc20Abi } from '../abis/erc20.js';
-import { IDENTITY_BOND, identityManagerAbi } from '../identity-abis.js';
+import { IDENTITY_BOND, identityApproveAndCallAbi, identityManagerAbi, identityRegistryAbi, identityStakeAbi } from '../identity-abis.js';
 import { buildIntent } from '../intents.js';
 import { QueryFailure, type Profile } from './profile.js';
 import type { StakeDeps } from './stake.js';
@@ -31,8 +31,23 @@ const registryAbi = parseAbi([
 ]);
 const arbitratorAbi = parseAbi(['function feeToken() view returns (address)', 'function arbitrationCost() view returns (uint256)', 'function getRuling(uint256) view returns (bool,uint256)', 'function disputes(uint256) view returns (uint256 klerosDisputeId, bool openRuled, uint256 openRuling, uint64 openRuledAt)']);
 const ledgerAbi = parseAbi(['function stakeToken() view returns (address)', 'function withdrawableBalanceOf(address) view returns (uint256)', 'function deposit(uint256 amount)']);
-export type IdentityAction = 'approve' | 'deposit' | 'approve-manager' | 'fund-fee' | 'apply' | 'finalize' | 'challenge-application' | 'defend-application' | 'challenge-member' | 'defend-member' | 'resolve-application' | 'resolve-member' | 'default-application' | 'default-member';
+export type IdentityAction = 'approve' | 'deposit' | 'approve-manager' | 'approve-registry' | 'approve-and-apply' | 'deposit-and-apply' | 'fund-fee' | 'apply' | 'finalize' | 'challenge-application' | 'defend-application' | 'challenge-member' | 'defend-member' | 'resolve-application' | 'resolve-member' | 'default-application' | 'default-member';
 export type IdentityFlow = { account: Address; action?: IdentityAction; blockHash?: string | undefined; id?: string; member?: Address; evidenceHash?: Hex; amount?: string; fundingAmount?: string | undefined };
+
+function extractRevertData(error: unknown, depth = 0): string | null {
+  if (depth > 6 || typeof error !== 'object' || error === null) return null;
+  const e = error as { data?: unknown; raw?: unknown; cause?: unknown };
+  for (const field of [e.data, e.raw]) {
+    if (typeof field === 'string') {
+      const match = /0x[0-9a-fA-F]{8,}/.exec(field);
+      if (match) return match[0].slice(0, 10).toLowerCase();
+    } else if (typeof field === 'object' && field !== null) {
+      const nested = extractRevertData(field, depth + 1);
+      if (nested) return nested;
+    }
+  }
+  return e.cause !== undefined && e.cause !== error ? extractRevertData(e.cause, depth + 1) : null;
+}
 
 export async function identityFlow(p: Profile, input: IdentityFlow, rpc: StakeDeps) {
   if (!p.identityRegistry || !p.jurySimulation || (p.chainId !== 31337 && !p.verifiedTestDao)) throw new QueryFailure('identity-not-ready');
@@ -59,6 +74,24 @@ export async function identityFlow(p: Profile, input: IdentityFlow, rpc: StakeDe
   // Unsupported (pre-manager) ledgers report null and fail closed for apply and approve-manager.
   const bondManager = await Promise.all([read(identityManagerAbi, ledger, 'contextManager', [IDENTITY_BOND]), read(identityManagerAbi, ledger, 'managerAllowance', [account, IDENTITY_BOND, registry])]).catch(() => null);
   const managerAllowance = bondManager && getAddress(bondManager[0]) === registry ? BigInt(bondManager[1]) : null;
+  // Probe v0.3.0 single-tx capabilities read-only (no `from`) without invoking v0.3.0 calls on v0.2.0 deployments.
+  const registryV3 = await rpc.call({ to: registry, data: encodeFunctionData({ abi: identityRegistryAbi, functionName: 'receiveApproval', args: [zeroAddress, 0n, zeroAddress, '0x'] }) }, hash)
+    .then(() => false, err => extractRevertData(err) === '0xc1ab6dc1');
+  let ledgerV3 = false, approveAndCallV3 = false, regAllowance: bigint | null = null;
+  if (registryV3 && managerAllowance !== null) {
+    const [ledgerProbe, tokenProbe, allowanceRead] = await Promise.all([
+      rpc.call({ to: ledger, data: encodeFunctionData({ abi: identityStakeAbi, functionName: 'depositAndAllocate', args: [zeroAddress, IDENTITY_BOND, zeroHash, 0n] }) }, hash)
+        .then(() => false, err => extractRevertData(err) === '0xc0fc8a8a'),
+      rpc.call({ to: p.honey, data: encodeFunctionData({ abi: identityApproveAndCallAbi, functionName: 'approveAndCall', args: [registry, 0n, '0x'] }) }, hash)
+        .then(() => false, err => extractRevertData(err) === '0x2c5211c6'),
+      read(erc20Abi, p.honey, 'allowance', [account, registry]).then(value => BigInt(value), () => null)
+    ]);
+    ledgerV3 = ledgerProbe;
+    approveAndCallV3 = tokenProbe;
+    regAllowance = allowanceRead;
+  }
+  const singleTxApplySupported = Boolean(registryV3 && ledgerV3 && managerAllowance !== null);
+  const approveAndCallSupported = Boolean(singleTxApplySupported && approveAndCallV3);
   const member = getAddress(input.member ?? account);
   const [activeChallenge, applicationId, verified] = await Promise.all([read(registryAbi, registry, 'activeMemberChallengeOf', [member]), read(registryAbi, registry, 'latestApplicationOf', [member]), read(registryAbi, registry, 'isVerified', [member])]);
   const application = applicationId > 0n ? await read(registryAbi, registry, 'applications', [applicationId]) : null;
@@ -66,7 +99,7 @@ export async function identityFlow(p: Profile, input: IdentityFlow, rpc: StakeDe
   const memberChallenge = activeChallenge > 0n ? await read(registryAbi, registry, 'memberChallenges', [activeChallenge]) : null;
   const disputeLink = memberChallenge && Number(memberChallenge[7]) === 2 ? await read(arbitratorAbi, arbitrator, 'disputes', [memberChallenge[8]]) : null;
   const memberRuling = memberChallenge && Number(memberChallenge[7]) === 2 ? await read(arbitratorAbi, arbitrator, 'getRuling', [memberChallenge[8]]) : null;
-  const quote = { account, registry, ledger, member, verified, token: {symbol, decimals: Number(decimals)}, application: application ? {id:String(applicationId), status:Number(application[5]), challengeDeadline:String(application[4]), responseDeadline:String(application[8]), challenger:application[6], defender:application[7], rulingReady:applicationRuling ? applicationRuling[0] && (applicationRuling[1] === 1n || applicationRuling[1] === 2n) : false} : null, memberChallenge: memberChallenge ? {id:String(activeChallenge), responseDeadline:String(memberChallenge[6]), status:Number(memberChallenge[7]), challenger:memberChallenge[1], defender:memberChallenge[2], rulingReady:memberRuling ? memberRuling[0] && (memberRuling[1] === 1n || memberRuling[1] === 2n) : false, disputeId:disputeLink ? String(disputeLink[0]) : null} : null, arbitrator, feeCost: String(feeCost), feeBalance: String(feeBalance), blockHash: hash, block: String(number), timestamp: String(timestamp), applicationBond: String(applicationBond), challengeBond: String(challengeBond), responseBond: String(responseBond), challengeDuration: String(challengeDuration), responseDuration: String(responseDuration), available: String(available), balance: String(balance), allowance: String(allowance), managerAllowance: managerAllowance === null ? null : String(managerAllowance), managerPermissionNeeded: managerAllowance === null ? null : managerAllowance < BigInt(applicationBond) };
+  const quote = { account, registry, ledger, member, verified, token: {symbol, decimals: Number(decimals)}, application: application ? {id:String(applicationId), status:Number(application[5]), challengeDeadline:String(application[4]), responseDeadline:String(application[8]), challenger:application[6], defender:application[7], rulingReady:applicationRuling ? applicationRuling[0] && (applicationRuling[1] === 1n || applicationRuling[1] === 2n) : false} : null, memberChallenge: memberChallenge ? {id:String(activeChallenge), responseDeadline:String(memberChallenge[6]), status:Number(memberChallenge[7]), challenger:memberChallenge[1], defender:memberChallenge[2], rulingReady:memberRuling ? memberRuling[0] && (memberRuling[1] === 1n || memberRuling[1] === 2n) : false, disputeId:disputeLink ? String(disputeLink[0]) : null} : null, arbitrator, feeCost: String(feeCost), feeBalance: String(feeBalance), blockHash: hash, block: String(number), timestamp: String(timestamp), applicationBond: String(applicationBond), challengeBond: String(challengeBond), responseBond: String(responseBond), challengeDuration: String(challengeDuration), responseDuration: String(responseDuration), available: String(available), balance: String(balance), allowance: String(allowance), managerAllowance: managerAllowance === null ? null : String(managerAllowance), managerPermissionNeeded: managerAllowance === null ? null : managerAllowance < BigInt(applicationBond), singleTxApplySupported, approveAndCallSupported, registryAllowance: singleTxApplySupported && regAllowance !== null ? String(regAllowance) : null };
   if (!input.action) return quote;
   const evidence = input.evidenceHash;
   const id = input.id === undefined ? undefined : BigInt(input.id);
@@ -86,6 +119,27 @@ export async function identityFlow(p: Profile, input: IdentityFlow, rpc: StakeDe
         data = buildIntent({ kind: 'identity.approveManager', amount: input.amount }, { identityManager: registry }).data;
       } catch { throw new QueryFailure('identity-not-ready'); }
       break;
+    case 'approve-and-apply':
+      if (!approveAndCallSupported || regAllowance !== 0n || BigInt(applicationBond) <= 0n || BigInt(balance) < BigInt(applicationBond) || input.amount !== String(applicationBond) || !evidence) throw new QueryFailure('identity-not-ready');
+      to = p.honey;
+      try {
+        data = buildIntent({ kind: 'identity.approveAndApply', amount: input.amount, evidenceHash: evidence }, { identityManager: registry }).data;
+      } catch { throw new QueryFailure('identity-not-ready'); }
+      break;
+    case 'deposit-and-apply':
+      if (!singleTxApplySupported || regAllowance === null || regAllowance < BigInt(applicationBond) || BigInt(applicationBond) <= 0n || BigInt(balance) < BigInt(applicationBond) || !evidence) throw new QueryFailure('identity-not-ready');
+      try {
+        data = buildIntent({ kind: 'identity.depositAndApply', evidenceHash: evidence }, {}).data;
+      } catch { throw new QueryFailure('identity-not-ready'); }
+      break;
+    case 'approve-registry':
+      if (!singleTxApplySupported || regAllowance === null || BigInt(applicationBond) <= 0n || input.amount === undefined || !evidence || regAllowance >= BigInt(applicationBond)) throw new QueryFailure('identity-not-ready');
+      if (!(regAllowance === 0n ? BigInt(input.amount) === BigInt(applicationBond) && BigInt(balance) >= BigInt(applicationBond) : BigInt(input.amount) === 0n)) throw new QueryFailure('identity-not-ready');
+      to = p.honey;
+      try {
+        data = buildIntent({ kind: 'token.approve', funding: 'identity.depositAndApply', amount: input.amount }, { identityManager: registry }).data;
+      } catch { throw new QueryFailure('identity-not-ready'); }
+      break;
     case 'apply':
       if (managerAllowance === null || managerAllowance < BigInt(applicationBond)) throw new QueryFailure('identity-not-ready');
       data = encodeFunctionData({abi: registryAbi, functionName:'applyForVerification', args:[evidence!]}); break;
@@ -99,6 +153,9 @@ export async function identityFlow(p: Profile, input: IdentityFlow, rpc: StakeDe
     case 'resolve-application': data = encodeFunctionData({abi: registryAbi, functionName:'resolveApplication', args:[id!]}); break;
     case 'resolve-member': data = encodeFunctionData({abi: registryAbi, functionName:'resolveMemberChallenge', args:[id!]}); break;
   }
-  try { await rpc.call({from:account,to,data}, hash); } catch { throw new QueryFailure('identity-not-ready'); }
+  try {
+    const out = await rpc.call({from:account,to,data}, hash);
+    if (input.action === 'approve-and-apply' && decodeFunctionResult({ abi: identityApproveAndCallAbi, functionName: 'approveAndCall', data: out }) !== true) throw new Error('Callback returned false.');
+  } catch { throw new QueryFailure('identity-not-ready'); }
   return {...quote, tx: {chainId:p.chainId, from:account, to, data, value:'0'}, submitted:false};
 }

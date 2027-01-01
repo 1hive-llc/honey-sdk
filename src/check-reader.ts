@@ -2,7 +2,7 @@ import { decodeFunctionResult, encodeFunctionData, parseAbi, type Address, type 
 import { simulateBlocks } from 'viem/actions';
 import { agreementAbi, agreementResolutionAbi } from './abis/agreement.js';
 import { convictionVotingAbi } from './abis/convictionVoting.js';
-import { IDENTITY_BOND, identityArbitratorAbi, identityManagerAbi, identityRegistryAbi, identityStakeAbi } from './identity-abis.js';
+import { IDENTITY_BOND, identityApproveAndCallAbi, identityArbitratorAbi, identityManagerAbi, identityRegistryAbi, identityStakeAbi } from './identity-abis.js';
 import { erc20Abi } from './abis/erc20.js';
 import { disputableVotingAbi } from './abis/disputableVoting.js';
 import { adapterAbi, blockhashRngAbi, classicAbi, coreAbi, readHiddenVotes, sortitionAbi } from './kleros-abis.js';
@@ -264,6 +264,11 @@ export function checkReader(client: PublicClient, deployment: Deployment, prior:
       else if (intent.kind === 'swap.exactInput') required = BigInt(intent.amount);
       else if (intent.kind === 'swap.exactOutput') required = BigInt(intent.limit);
       else if (intent.kind === 'conviction.stake' || intent.kind === 'identity.deposit') required = BigInt(intent.amount);
+      else if (intent.kind === 'identity.depositAndApply') {
+        const registry = deployment.contracts.IdentityRegistry?.address;
+        if (!registry || spender.toLowerCase() !== registry.toLowerCase()) throw new Error('Identity registry binding mismatch.');
+        required = await client.readContract({ address: registry, abi: identityManagerAbi, functionName: 'applicationBond', blockNumber });
+      }
       else if (intent.kind === 'conviction.stakeAll') required = await client.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf', args: [sender], blockNumber });
       else if (intent.kind === 'keeper.stake') {
         const core = deployment.contracts.KeeperCore?.address;
@@ -317,6 +322,7 @@ export function checkReader(client: PublicClient, deployment: Deployment, prior:
         [call,gas] = await Promise.all([client.call({...current,blockNumber}),client.estimateGas({...current,blockNumber})]);
       }
       if ((intent.kind === 'token.approve' || intent.kind === 'token.swapApproval' || intent.kind === 'token.legacyApproval') && (!call.data || !decodeFunctionResult({ abi: erc20Abi, functionName: 'approve', data: call.data }))) throw new Error('Token approval returned false.');
+      if (intent.kind === 'identity.approveAndApply' && (!call.data || !decodeFunctionResult({ abi: identityApproveAndCallAbi, functionName: 'approveAndCall', data: call.data }))) throw new Error('Token approval callback returned false.');
       if (intent.kind === 'keeper.ballot') {
         const reads = intent.voteIds.map(id => ({ to: tx.to, data: encodeFunctionData({ abi: classicAbi, functionName: 'getVoteInfo', args: [BigInt(intent.disputeId), BigInt(intent.roundId), BigInt(id)] }) }));
         const calls = [...reads, { account: tx.from, to: tx.to, data: tx.data, value: tx.value }, ...reads];
@@ -405,8 +411,12 @@ export function checkReader(client: PublicClient, deployment: Deployment, prior:
         const registry = deployment.contracts.IdentityRegistry?.address;
         if (!registry) throw new Error('Identity bond manager is missing.');
         read = { to: tx.to, data: encodeFunctionData({ abi: identityManagerAbi, functionName: 'managerAllowance', args: [tx.from, IDENTITY_BOND, registry] }), decode: bytes => decodeFunctionResult({ abi: identityManagerAbi, functionName: 'managerAllowance', data: bytes }) };
-      } else if (intent.kind === 'identity.apply') {
+      } else if (intent.kind === 'identity.apply' || intent.kind === 'identity.depositAndApply') {
         read = { to: tx.to, data: encodeFunctionData({ abi: identityEffectAbi, functionName: 'latestApplicationOf', args: [tx.from] }), decode: bytes => decodeFunctionResult({ abi: identityEffectAbi, functionName: 'latestApplicationOf', data: bytes }) };
+      } else if (intent.kind === 'identity.approveAndApply') {
+        const registry = deployment.contracts.IdentityRegistry?.address;
+        if (!registry) throw new Error('Identity bond manager is missing.');
+        read = { to: registry, data: encodeFunctionData({ abi: identityEffectAbi, functionName: 'latestApplicationOf', args: [tx.from] }), decode: bytes => decodeFunctionResult({ abi: identityEffectAbi, functionName: 'latestApplicationOf', data: bytes }) };
       } else if (intent.kind === 'identity.finalize' || intent.kind === 'identity.challengeApplication' || intent.kind === 'identity.defaultApplication' || intent.kind === 'identity.resolveApplication') {
         read = { to: tx.to, data: encodeFunctionData({ abi: identityEffectAbi, functionName: 'applications', args: [BigInt(intent.id)] }), decode: bytes => BigInt(decodeFunctionResult({ abi: identityEffectAbi, functionName: 'applications', data: bytes })[5]) };
       } else if (intent.kind === 'identity.defendApplication') {
@@ -416,7 +426,7 @@ export function checkReader(client: PublicClient, deployment: Deployment, prior:
       } else if (intent.kind === 'identity.defendMember' || intent.kind === 'identity.defaultMember' || intent.kind === 'identity.resolveMember') {
         read = { to: tx.to, data: encodeFunctionData({ abi: identityEffectAbi, functionName: 'memberChallenges', args: [BigInt(intent.id)] }), decode: bytes => BigInt(decodeFunctionResult({ abi: identityEffectAbi, functionName: 'memberChallenges', data: bytes })[7]) };
       } else if (intent.kind === 'token.approve' || intent.kind === 'token.swapApproval' || intent.kind === 'token.legacyApproval') {
-        const spender = intent.kind === 'token.legacyApproval' ? funding?.to : intent.kind === 'token.swapApproval' ? deployment.contracts.SwapRouter?.address : intent.funding === 'conviction.stake' ? deployment.contracts.ConvictionVoting?.address : intent.funding === 'keeper.stake' ? deployment.contracts.KeeperCore?.address : intent.funding === 'identity.deposit' ? deployment.contracts.IdentityStakeRegistry?.address : deployment.collateralSpender;
+        const spender = intent.kind === 'token.legacyApproval' ? funding?.to : intent.kind === 'token.swapApproval' ? deployment.contracts.SwapRouter?.address : intent.funding === 'conviction.stake' ? deployment.contracts.ConvictionVoting?.address : intent.funding === 'keeper.stake' ? deployment.contracts.KeeperCore?.address : intent.funding === 'identity.deposit' ? deployment.contracts.IdentityStakeRegistry?.address : intent.funding === 'identity.depositAndApply' ? deployment.contracts.IdentityRegistry?.address : deployment.collateralSpender;
         if (!spender) throw new Error('Collateral spender missing.');
         read = { to: tx.to, data: encodeFunctionData({ abi: erc20Abi, functionName: 'allowance', args: [tx.from, spender] }), decode: bytes => decodeFunctionResult({ abi: erc20Abi, functionName: 'allowance', data: bytes }) };
       } else if (intent.kind === 'decision.newVote' || (intent.kind === 'conviction.addProposal' || intent.kind === 'conviction.addSignalingProposal')) {
@@ -443,7 +453,7 @@ export function checkReader(client: PublicClient, deployment: Deployment, prior:
       if (intent.kind === 'token.approve' || intent.kind === 'token.swapApproval' || intent.kind === 'token.legacyApproval') {
         if (!funding) throw new Error('Funding simulation is unavailable.');
         if (BigInt(intent.amount) === 0n) {
-          const spender = intent.kind === 'token.legacyApproval' ? funding.to : intent.kind === 'token.swapApproval' ? deployment.contracts.SwapRouter?.address : intent.funding === 'conviction.stake' ? deployment.contracts.ConvictionVoting?.address : intent.funding === 'keeper.stake' ? deployment.contracts.KeeperCore?.address : intent.funding === 'identity.deposit' ? deployment.contracts.IdentityStakeRegistry?.address : deployment.collateralSpender;
+          const spender = intent.kind === 'token.legacyApproval' ? funding.to : intent.kind === 'token.swapApproval' ? deployment.contracts.SwapRouter?.address : intent.funding === 'conviction.stake' ? deployment.contracts.ConvictionVoting?.address : intent.funding === 'keeper.stake' ? deployment.contracts.KeeperCore?.address : intent.funding === 'identity.deposit' ? deployment.contracts.IdentityStakeRegistry?.address : intent.funding === 'identity.depositAndApply' ? deployment.contracts.IdentityRegistry?.address : deployment.collateralSpender;
           if (!spender) throw new Error('Funding spender is unavailable.');
           callsToSimulate.push({ account: tx.from, to: tx.to, data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [spender, funding.required] }) });
         }
