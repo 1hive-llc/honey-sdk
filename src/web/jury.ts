@@ -10,6 +10,7 @@ export const evidenceEvent = parseAbiItem('event EvidenceSubmitted(uint256 index
 type EvidenceLog = { args: { submitter: HexAddress; evidence: `0x${string}` }; transactionHash: `0x${string}`; blockNumber?: bigint | null };
 export type JuryDeps = {
   evidence: (adapter: HexAddress, dispute: bigint, fromBlock: bigint, toBlock: bigint) => Promise<EvidenceLog[]>;
+  indexedEvidence?: (adapter: HexAddress, dispute: bigint, fromBlock: bigint, toBlock: bigint) => Promise<EvidenceLog[] | null>;
   simulateBallot: (kit: HexAddress, account: HexAddress, args: ContractFunctionArgs<typeof classicAbi, 'nonpayable', 'castVote'>, block: bigint) => Promise<void>;
 };
 export type JuryRequest = { kind: Kind; id: string; account: HexAddress };
@@ -28,8 +29,20 @@ export async function readPartyEvidence(p: Profile, deps: JuryDeps, adapter: Hex
   if (p.evidenceFromBlock === undefined) return result;
   result.status = 'unavailable';
   const first = BigInt(p.evidenceFromBlock);
+  if (first > block) return result;
+  if (deps.indexedEvidence) {
+    try {
+      const indexed = await deps.indexedEvidence(adapter, dispute, first, block);
+      if (indexed !== null) {
+        if (indexed.length > 100) return result;
+        for (const log of indexed) result.items.push({ submitter: log.args.submitter, uri: decodeEvidence(log.args.evidence), transactionHash: log.transactionHash, block: log.blockNumber?.toString() ?? null });
+        result.status = 'complete';
+        return result;
+      }
+    } catch { result.items = []; }
+  }
   // shortcut: bounded RPC scan for recent deployments; use an index for older deployments.
-  if (first > block || block - first >= 10_000n) return result;
+  if (block - first >= 10_000n) return result;
   try {
     for (let start = first; start <= block; start += 2_000n) {
       const end = start + 1_999n;
