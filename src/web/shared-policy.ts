@@ -7,6 +7,7 @@ import { agreementAbi } from '../abis/agreement.js';
 import { verifyDeployment, type Deployment } from '../deployments.js';
 import { checkReader, CollateralShortfall } from '../check-reader.js';
 import { checkTransaction } from '../check-transaction.js';
+import type { AgreementAutoResolveOutcome } from '../check-receipt.js';
 export type DeploymentBinding = {
   client: PublicClient;
   deployment: Deployment;
@@ -143,14 +144,14 @@ export async function checkWebPreview<T extends PreviewDetails>({ client, deploy
   if (tx.chainId !== deployment.chainId || checked.to.toLowerCase() !== tx.to.toLowerCase() || checked.data.toLowerCase() !== tx.data.toLowerCase() || tx.value !== '0') throw new Error('Preview transaction does not match its intent.');
   const amounts: Array<{ label: string; raw: string; requestToken?: boolean }> = [];
   const action = checked.intent;
-  if ('amount' in action && typeof action.amount === 'string') amounts.push({ label: action.kind === 'token.approve' ? 'Exact approval' : action.kind === 'conviction.addProposal' ? 'Requested amount' : 'Amount', raw: action.amount, ...(action.kind === 'conviction.addProposal' ? { requestToken: true } : {}) });
+  if ('amount' in action && typeof action.amount === 'string') amounts.push({ label: action.kind === 'token.approve' ? 'Exact approval' : action.kind === 'conviction.addProposal' ? 'Requested amount' : action.kind === 'identity.approveAndApply' ? 'Deposit at risk' : 'Amount', raw: action.amount, ...(action.kind === 'conviction.addProposal' ? { requestToken: true } : {}) });
   if (action.kind === 'keeper.stake') amounts.push({ label: 'Target stake', raw: action.target });
   if (action.kind === 'agreement.challenge') amounts.push({ label: 'Settlement offer', raw: action.offer });
   if (checked.collateralAtRisk !== undefined && data.challengerCollateralRaw === undefined) amounts.push({ label: 'Collateral at risk', raw: checked.collateralAtRisk });
   if (data.challengerCollateralRaw !== undefined) amounts.push({ label: 'Collateral at risk', raw: String(data.challengerCollateralRaw) });
   if (data.arbitratorFeeRaw !== undefined) amounts.push({ label: 'Disputes fee', raw: String(data.arbitratorFeeRaw) });
   if (data.submitterFeeRaw !== undefined) amounts.push({ label: 'Disputes fee', raw: String(data.submitterFeeRaw) });
-  if (action.kind === 'identity.apply' && data.applicationBond !== undefined) amounts.push({ label: 'Deposit at risk', raw: String(data.applicationBond) });
+  if ((action.kind === 'identity.apply' || action.kind === 'identity.depositAndApply') && data.applicationBond !== undefined) amounts.push({ label: 'Deposit at risk', raw: String(data.applicationBond) });
   if ((action.kind === 'identity.challengeApplication' || action.kind === 'identity.challengeMember') && data.challengeBond !== undefined) amounts.push({ label: 'Deposit at risk', raw: String(data.challengeBond) });
   if ((action.kind === 'identity.defendApplication' || action.kind === 'identity.defendMember') && data.responseBond !== undefined) amounts.push({ label: 'Deposit at risk', raw: String(data.responseBond) });
   const formatted: Array<{ label: string; value: string }> = [];
@@ -188,7 +189,7 @@ export function executedWalletCall(frame:WalletCallFrame, sender:Address, target
 
 export type ReceiptDivergenceDetail = { scope: 'period' | 'phase'; expected: number; observed: number; coreId?: string };
 export type WebReceiptResult =
-  | { status: 'success'; blockNumber: string; hash: `0x${string}`; proposalId?: string }
+  | { status: 'success'; blockNumber: string; hash: `0x${string}`; proposalId?: string; agreementAutoResolve?: Exclude<AgreementAutoResolveOutcome, null> }
   | { status: 'divergent'; blockNumber: string; hash: `0x${string}`; divergence: ReceiptDivergenceDetail };
 
 /** Verify the mined transaction and its events against a freshly reconstructed intent. */
@@ -234,11 +235,11 @@ export async function checkWebReceipt({ client, deployment }: DeploymentBinding,
     if (!deployment.contracts.Agreement || await verifyDeployment(deployment,deployment.contracts.Agreement.address,receipt.blockNumber,deploymentReader(client)) !== 'Agreement' || !reader.checkAgreementStakeBinding) throw new Error('Receipt Agreement staking binding mismatch.');
     await reader.checkAgreementStakeBinding(receipt.blockNumber);
   }
-  if (built.intent.kind === 'identity.approveManager') {
+  if (built.intent.kind === 'identity.approveManager' || built.intent.kind === 'identity.approveAndApply') {
     const manager = deployment.contracts.IdentityRegistry;
     if (!manager || await verifyDeployment(deployment, manager.address, receipt.blockNumber, reader) !== 'IdentityRegistry') throw new Error('Receipt identity manager binding mismatch.');
   }
-  if (built.intent.kind.startsWith('identity.') || (built.intent.kind === 'token.approve' && built.intent.funding === 'identity.deposit')) await reader.checkIdentityBindings(receipt.blockNumber);
+  if (built.intent.kind.startsWith('identity.') || (built.intent.kind === 'token.approve' && (built.intent.funding === 'identity.deposit' || built.intent.funding === 'identity.depositAndApply'))) await reader.checkIdentityBindings(receipt.blockNumber);
   if (built.intent.kind === 'case.openAppeal' || built.intent.kind === 'case.closeAppeal' || built.intent.kind === 'case.settleRewards' || built.intent.kind === 'case.deliverRuling') await reader.casePeriod(BigInt(built.intent.coreId), receipt.blockNumber);
   if (built.intent.kind === 'case.draw' || built.intent.kind === 'case.startVoting') { if (!reader.checkHoneyCase) throw new Error('Receipt case binding is unavailable.'); await reader.checkHoneyCase(BigInt(built.intent.actionId), BigInt(built.intent.coreId), receipt.blockNumber); }
   if (built.intent.kind === 'keeper.ballot') { await reader.casePeriod(BigInt(built.intent.disputeId), receipt.blockNumber); await reader.checkBallotBinding(BigInt(built.intent.disputeId), BigInt(built.intent.roundId), receipt.blockNumber); }
@@ -246,9 +247,9 @@ export async function checkWebReceipt({ client, deployment }: DeploymentBinding,
     const [arbitrator, dispute] = await Promise.all([reader.agreementArbitrator(BigInt(built.intent.actionId), receipt.blockNumber), reader.agreementDispute(BigInt(built.intent.actionId), receipt.blockNumber)]);
     if (!deployment.agreementArbitrators.some(a => a.toLowerCase() === arbitrator.toLowerCase()) || dispute !== BigInt(built.intent.disputeId)) throw new Error('Receipt Agreement binding mismatch.');
   }
-  const { checkReceipt, ReceiptDivergence } = await import('../check-receipt.js');
+  const { checkReceipt, parseAgreementAutoResolve, ReceiptDivergence } = await import('../check-receipt.js');
   try {
-    checkReceipt({ deployment: deployment.label, from: sender, to: target.address, data: built.data, value: '0', intent: built.intent, ...(fundingIntent ? { fundingIntent: buildIntent(fundingIntent, { collateral: deployment.collateralSpender, agreementStake: deployment.contracts.AgreementStaking?.address, conviction: deployment.contracts.ConvictionVoting?.address, keeper: deployment.contracts.KeeperCore?.address, identityStake: deployment.contracts.IdentityStakeRegistry?.address, identityArbitrator: deployment.contracts.IdentityArbitrator?.address }).intent } : {}), ...(keeperSortition ? { keeperSortition } : {}), contract: built.contract, method: built.method, simulation: { status: 'success', blockNumber: receipt.blockNumber.toString(), blockHash: receipt.blockHash, gas: receipt.gasUsed.toString() } }, deployment, receipt);
+    checkReceipt({ deployment: deployment.label, from: sender, to: target.address, data: built.data, value: '0', intent: built.intent, ...(fundingIntent ? { fundingIntent: buildIntent(fundingIntent, { collateral: deployment.collateralSpender, agreementStake: deployment.contracts.AgreementStaking?.address, conviction: deployment.contracts.ConvictionVoting?.address, keeper: deployment.contracts.KeeperCore?.address, identityStake: deployment.contracts.IdentityStakeRegistry?.address, identityManager: deployment.contracts.IdentityRegistry?.address, identityArbitrator: deployment.contracts.IdentityArbitrator?.address }).intent } : {}), ...(keeperSortition ? { keeperSortition } : {}), contract: built.contract, method: built.method, simulation: { status: 'success', blockNumber: receipt.blockNumber.toString(), blockHash: receipt.blockHash, gas: receipt.gasUsed.toString() } }, deployment, receipt);
   } catch (error) {
     // Only a direct, non-batched transaction that passed every signed check above can report a typed
     // step divergence; batched or indirectly attributed receipts never upgrade a mismatch.
@@ -271,6 +272,10 @@ export async function checkWebReceipt({ client, deployment }: DeploymentBinding,
     });
     if (matches.length !== 1) throw new Error('Proposal receipt does not identify exactly one matching proposal.');
     return { status:'success' as const,blockNumber:receipt.blockNumber.toString(),hash,proposalId:matches[0]! };
+  }
+  if (built.intent.kind === 'case.deliverRuling') {
+    const agreementAutoResolve = parseAgreementAutoResolve(receipt, deployment, built.intent.coreId);
+    return { status: 'success' as const, blockNumber: receipt.blockNumber.toString(), hash, ...(agreementAutoResolve ? { agreementAutoResolve } : {}) };
   }
   return { status: 'success' as const, blockNumber: receipt.blockNumber.toString(), hash };
 }

@@ -6,6 +6,7 @@ import type { CheckedTransaction } from './check-transaction.js';
 import { buildIntent } from './intents.js';
 import { validateDeployment, type Deployment } from './deployments.js';
 import { IDENTITY_BOND, identityManagerAbi } from './identity-abis.js';
+import { adapterEventsAbi } from './kleros-abis.js';
 const extra = parseAbi(['event Transfer(address indexed from,address indexed to,uint256 value)', 'event Deposited(address indexed account,uint256 amount)', 'event ApplicationSubmitted(uint256 indexed applicationId,address indexed account,address indexed applicant,bytes32 evidenceHash,uint64 challengeDeadline)', 'event ApplicationChallenged(uint256 indexed applicationId,address indexed challenger,uint256 disputeId,bytes32 evidenceHash)', 'event ApplicationDefended(uint256 indexed applicationId,address indexed defender,bytes32 evidenceHash)', 'event ApplicationFinalized(uint256 indexed applicationId,address indexed account)', 'event ApplicationRejected(uint256 indexed applicationId,address indexed account)', 'event MemberChallengeSubmitted(uint256 indexed challengeId,address indexed member,address indexed challenger,bytes32 evidenceHash)', 'event MemberChallengeDefended(uint256 indexed challengeId,address indexed defender,uint256 disputeId,bytes32 evidenceHash)', 'event MemberChallengeResolved(uint256 indexed challengeId,address indexed member,uint256 ruling)', 'event NewPeriod(uint256 indexed _disputeID,uint8 _period)', 'event JurorRewardPenalty(address indexed _account,uint256 indexed _disputeID,uint256 indexed _roundID,uint256 _degreeOfCoherencyPnk,uint256 _degreeOfCoherencyFee,int256 _amountPnk,int256 _amountFee,address _feeToken)', 'event RulingExecuted(address indexed _arbitrable,uint256 indexed _disputeID,uint256 _ruling)', 'event Ruled(address indexed arbitrator,uint256 indexed disputeId,uint256 ruling)', 'event Approval(address indexed owner,address indexed spender,uint256 value)', 'event StakeSet(address indexed _address,uint256 _courtID,uint256 _amount,uint256 _amountAllCourts)', 'event StakeDelayed(address indexed _address,uint96 indexed _courtID,uint256 _amount)', 'event VoteCast(uint256 indexed _coreDisputeID,address indexed _juror,uint256[] _voteIDs,uint256 indexed _choice,string _justification)', 'event EvidenceSubmitted(uint256 indexed disputeId,address indexed submitter,bytes evidence)']);
 const keeperEvents = parseAbi(['event JurorActivated(address indexed juror,uint64 fromTermId,uint256 amount,address sender)', 'event JurorDeactivationRequested(address indexed juror,uint64 availableTermId,uint256 amount)', 'event Staked(address indexed user,uint256 amount,uint256 total,bytes data)', 'event Unstaked(address indexed user,uint256 amount,uint256 total,bytes data)', 'event Heartbeat(uint64 previousTermId,uint64 currentTermId)', 'event VoteCommitted(uint256 indexed voteId,address indexed voter,bytes32 commitment)', 'event VoteRevealed(uint256 indexed voteId,address indexed voter,uint8 outcome,address revealer)', 'event RulingAppealed(uint256 indexed disputeId,uint256 indexed roundId,uint8 ruling)', 'event RulingAppealConfirmed(uint256 indexed disputeId,uint256 indexed roundId,uint64 indexed draftTermId,uint256 jurorsNumber)', 'event RewardSettled(uint256 indexed disputeId,uint256 indexed roundId,address juror,uint256 tokens,uint256 fees)']);
 const collateralEvents = parseAbi(['event LockAllowanceChanged(address indexed user,address indexed lockManager,uint256 allowance)']);
@@ -106,6 +107,7 @@ export function checkReceipt(tx: CheckedTransaction, deployment: Deployment, rec
     if (intent.kind === 'keeper.stake') return same(log.address, tx.keeperSortition) && ['StakeSet', 'StakeDelayed'].includes(event.eventName) && same(a._address, tx.from) && num(a._courtID, intent.courtId) && num(a._amount, intent.target);
     if (intent.kind === 'swap.exactInput' || intent.kind === 'swap.exactOutput') return same(log.address, intent.path[intent.path.length - 1]) && event.eventName === 'Transfer' && same(a.to, intent.recipient) && typeof a.value === 'bigint' && (intent.kind === 'swap.exactInput' ? a.value >= BigInt(intent.limit) : a.value === BigInt(intent.amount));
     if (intent.kind === 'agreement.approveAndStake') return same(log.address,deployment.contracts.AgreementStaking?.address) && event.eventName === 'Staked' && same(a.user,tx.from) && num(a.amount,intent.amount) && same(a.data,'0x');
+    if (intent.kind === 'identity.approveAndApply') return same(log.address, deployment.contracts.IdentityRegistry?.address) && event.eventName === 'ApplicationSubmitted' && same(a.account, tx.from) && same(a.applicant, tx.from) && same(a.evidenceHash, intent.evidenceHash);
     if (!same(log.address, tx.to)) return false;
     switch (intent.kind) {
       case 'decision.vote': return event.eventName === 'CastVote' && num(a.voteId, intent.voteId) && same(a.voter, tx.from) && a.supports === intent.supports;
@@ -129,13 +131,14 @@ export function checkReceipt(tx: CheckedTransaction, deployment: Deployment, rec
       case 'agreement.settle': return event.eventName === 'ActionSettled' && num(a.actionId, intent.actionId);
       case 'agreement.dispute': return event.eventName === 'ActionDisputed' && num(a.actionId, intent.actionId);
       case 'agreement.close': return event.eventName === 'ActionClosed' && num(a.actionId, intent.actionId);
-      case 'token.approve': return event.eventName === 'Approval' && same(a.owner, tx.from) && same(a.spender, intent.funding === 'conviction.stake' ? deployment.contracts.ConvictionVoting?.address : intent.funding === 'keeper.stake' ? deployment.contracts.KeeperCore?.address : intent.funding === 'identity.deposit' ? deployment.contracts.IdentityStakeRegistry?.address : intent.funding === 'agreement.staking' ? deployment.contracts.AgreementStaking?.address : deployment.collateralSpender) && num(a.value, intent.amount);
+      case 'token.approve': return event.eventName === 'Approval' && same(a.owner, tx.from) && same(a.spender, intent.funding === 'conviction.stake' ? deployment.contracts.ConvictionVoting?.address : intent.funding === 'keeper.stake' ? deployment.contracts.KeeperCore?.address : intent.funding === 'identity.deposit' ? deployment.contracts.IdentityStakeRegistry?.address : intent.funding === 'identity.depositAndApply' ? deployment.contracts.IdentityRegistry?.address : intent.funding === 'agreement.staking' ? deployment.contracts.AgreementStaking?.address : deployment.collateralSpender) && num(a.value, intent.amount);
       case 'token.swapApproval': return event.eventName === 'Approval' && same(a.owner, tx.from) && same(a.spender, deployment.contracts.SwapRouter?.address) && num(a.value, intent.amount);
       case 'token.legacyApproval': return !!legacySpender && event.eventName === 'Approval' && same(a.owner, tx.from) && same(a.spender, legacySpender) && num(a.value, intent.amount);
       case 'identity.fundFee': return event.eventName === 'Transfer' && same(a.from, tx.from) && same(a.to, deployment.contracts.IdentityArbitrator?.address) && num(a.value, intent.amount);
       case 'identity.deposit': return event.eventName === 'Deposited' && same(a.account, tx.from) && num(a.amount, intent.amount);
       case 'identity.approveManager': return event.eventName === 'ManagerApproved' && same(a.account, tx.from) && same(a.context, IDENTITY_BOND) && same(a.manager, deployment.contracts.IdentityRegistry?.address) && num(a.amount, intent.amount);
       case 'identity.apply': return event.eventName === 'ApplicationSubmitted' && same(a.applicant, tx.from) && same(a.evidenceHash, intent.evidenceHash);
+      case 'identity.depositAndApply': return event.eventName === 'ApplicationSubmitted' && same(a.account, tx.from) && same(a.applicant, tx.from) && same(a.evidenceHash, intent.evidenceHash);
       case 'identity.challengeApplication': return event.eventName === 'ApplicationChallenged' && num(a.applicationId, intent.id) && same(a.challenger, tx.from) && same(a.evidenceHash, intent.evidenceHash);
       case 'identity.defendApplication': return event.eventName === 'ApplicationDefended' && num(a.applicationId, intent.id) && same(a.defender, tx.from) && same(a.evidenceHash, intent.evidenceHash);
       case 'identity.challengeMember': return event.eventName === 'MemberChallengeSubmitted' && same(a.member, intent.member) && same(a.challenger, tx.from) && same(a.evidenceHash, intent.evidenceHash);
@@ -160,6 +163,16 @@ export function checkReceipt(tx: CheckedTransaction, deployment: Deployment, rec
     }
   });
   if (!matched) throw new Error('Receipt events do not match the intent.');
+  if (intent.kind === 'identity.approveAndApply') {
+    const deposited = receipt.logs.some(log => {
+      if (!same(log.address, deployment.contracts.IdentityStakeRegistry?.address) || !log.topics.length) return false;
+      try {
+        const e = decodeEventLog({ abi: extra, data: log.data, topics: [...log.topics] as [Hex, ...Hex[]] });
+        return e.eventName === 'Deposited' && same(e.args.account, tx.from) && num(e.args.amount, intent.amount);
+      } catch { return false; }
+    });
+    if (!deposited) throw new Error('Receipt deposit event does not match the intent.');
+  }
   if (intent.kind === 'case.draw') {
     // Every Draw from the core must be this dispute, one round, consecutive seats, and no more than the reviewed iterations (KlerosCore.sol:826-836).
     const draws = receipt.logs.flatMap(log => { if (!same(log.address, tx.to) || !log.topics.length) return []; try { const e = decodeEventLog({ abi: drawEvents, data: log.data, topics: [...log.topics] as [Hex, ...Hex[]] }); return e.eventName === 'Draw' ? [e.args] : []; } catch { return []; } });
@@ -177,4 +190,52 @@ export function checkReceipt(tx: CheckedTransaction, deployment: Deployment, rec
     });
     if (!inputTransfer) throw new Error('Receipt swap input transfer does not match the intent.');
   }
+}
+
+export type AgreementAutoResolveOutcome =
+  | { status: 'resolved'; disputeId: string; coreId: string }
+  | { status: 'failed'; disputeId: string; coreId: string; reason: Hex }
+  | null;
+
+const ruledEventAbi = parseAbi(['event Ruled(address indexed arbitrator,uint256 indexed disputeId,uint256 ruling)']);
+
+/** Best-effort parse of KlerosAgreementAdapter v0.3.0 auto-resolution events in a deliverRuling receipt.
+ * Returns null for v0.2.0 receipts (no event), spoofed emitters, ambiguous logs, or resolved events missing Agreement.Ruled. */
+export function parseAgreementAutoResolve(receipt: Receipt, deployment: Deployment, coreId: string): AgreementAutoResolveOutcome {
+  if (receipt.status !== 'success') return null;
+  const logValid = (log: Log) =>
+    log.removed !== true &&
+    log.transactionHash !== null &&
+    log.blockHash !== null &&
+    (receipt.transactionHash === undefined || same(log.transactionHash, receipt.transactionHash)) &&
+    (receipt.blockHash === undefined || same(log.blockHash, receipt.blockHash));
+  const matches: Array<{ eventName: 'AgreementAutoResolved'; emitter: Address; disputeId: bigint } | { eventName: 'AgreementAutoResolveFailed'; emitter: Address; disputeId: bigint; reason: Hex }> = [];
+  for (const log of receipt.logs) {
+    if (!logValid(log) || !log.topics.length || !deployment.agreementArbitrators.some(a => same(log.address, a))) continue;
+    try {
+      const e = decodeEventLog({ abi: adapterEventsAbi, data: log.data, topics: [...log.topics] as [Hex, ...Hex[]], strict: true });
+      if (e.eventName === 'AgreementAutoResolved' && num(e.args.coreId, coreId)) {
+        matches.push({ eventName: 'AgreementAutoResolved', emitter: log.address, disputeId: e.args.disputeId });
+      } else if (e.eventName === 'AgreementAutoResolveFailed' && num(e.args.coreId, coreId)) {
+        matches.push({ eventName: 'AgreementAutoResolveFailed', emitter: log.address, disputeId: e.args.disputeId, reason: e.args.reason });
+      }
+    } catch { /* unrelated log */ }
+  }
+  if (matches.length !== 1) return null;
+  const match = matches[0]!;
+  if (match.eventName === 'AgreementAutoResolveFailed') {
+    return { status: 'failed', disputeId: String(match.disputeId), coreId, reason: match.reason };
+  }
+  const agreement = deployment.contracts.Agreement?.address;
+  if (agreement) {
+    const ruled = receipt.logs.some(log => {
+      if (!logValid(log) || !log.topics.length || !same(log.address, agreement)) return false;
+      try {
+        const e = decodeEventLog({ abi: ruledEventAbi, data: log.data, topics: [...log.topics] as [Hex, ...Hex[]], strict: true });
+        return e.eventName === 'Ruled' && same(e.args.arbitrator, match.emitter) && e.args.disputeId === match.disputeId;
+      } catch { return false; }
+    });
+    if (!ruled) return null;
+  }
+  return { status: 'resolved', disputeId: String(match.disputeId), coreId };
 }

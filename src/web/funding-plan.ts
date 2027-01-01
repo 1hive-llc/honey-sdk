@@ -18,10 +18,10 @@ export async function checkFundingPlan(client:PublicClient, deployment:Deploymen
   let deposit: Intent | undefined;
   if (intent.kind === 'token.approve') {
     validateIntent(fundingIntent);
-    if (!['keeper.stake','agreement.challenge','agreement.dispute','identity.deposit'].includes(fundingIntent.kind)) throw Error('Unsupported funded action.');
+    if (!['keeper.stake','agreement.challenge','agreement.dispute','identity.deposit','identity.depositAndApply'].includes(fundingIntent.kind)) throw Error('Unsupported funded action.');
     steps.push({intent,fundingIntent});
     if (intent.amount === '0') {
-      const spender = deployment.contracts[fundingIntent.kind === 'keeper.stake' ? 'KeeperCore' : fundingIntent.kind === 'identity.deposit' ? 'IdentityStakeRegistry' : 'Agreement']!.address;
+      const spender = deployment.contracts[fundingIntent.kind === 'keeper.stake' ? 'KeeperCore' : fundingIntent.kind === 'identity.deposit' ? 'IdentityStakeRegistry' : fundingIntent.kind === 'identity.depositAndApply' ? 'IdentityRegistry' : 'Agreement']!.address;
       const {required} = await reader.requiredApproval(fundingIntent,from,spender,block.number);
       steps.push({intent:{...intent,amount:String(required)},fundingIntent});
     }

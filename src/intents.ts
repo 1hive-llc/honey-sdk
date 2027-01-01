@@ -1,7 +1,7 @@
 import { decodeFunctionData, encodeFunctionData, isAddress, parseAbi, zeroAddress, type Abi, type Address, type Hex } from 'viem';
 import { convictionVotingAbi } from './abis/convictionVoting.js';
 import { disputableVotingAbi } from './abis/disputableVoting.js';
-import { IDENTITY_BOND, identityManagerAbi, identityRegistryAbi, identityStakeAbi } from './identity-abis.js';
+import { IDENTITY_BOND, identityApproveAndCallAbi, identityManagerAbi, identityRegistryAbi, identityStakeAbi } from './identity-abis.js';
 import { agreementAbi, agreementResolutionAbi } from './abis/agreement.js';
 import { erc20Abi } from './abis/erc20.js';
 import { classicAbi, coreAbi, sortitionAbi } from './kleros-abis.js';
@@ -28,10 +28,12 @@ export type Intent =
   | { kind: 'agreement.dispute'; actionId: UInt; finished: boolean }
   | { kind: 'agreement.settle' | 'agreement.close'; actionId: UInt }
   | { kind: 'agreement.evidence'; actionId: UInt; disputeId: UInt; evidence: Hex; finished: boolean }
-  | { kind: 'token.approve'; amount: UInt; funding: 'conviction.stake' | 'keeper.stake' | 'agreement.collateral' | 'agreement.staking' | 'identity.deposit' }
+  | { kind: 'token.approve'; amount: UInt; funding: 'conviction.stake' | 'keeper.stake' | 'agreement.collateral' | 'agreement.staking' | 'identity.deposit' | 'identity.depositAndApply' }
   | { kind: 'token.swapApproval'; token: Address; amount: UInt }
   | { kind: 'token.legacyApproval'; token: Address; amount: UInt }
   | { kind: 'identity.fundFee' | 'identity.deposit' | 'identity.approveManager'; amount: UInt }
+  | { kind: 'identity.approveAndApply'; amount: UInt; evidenceHash: Hex }
+  | { kind: 'identity.depositAndApply'; evidenceHash: Hex }
   | { kind: 'identity.apply'; evidenceHash: Hex }
   | { kind: 'identity.finalize' | 'identity.defaultApplication' | 'identity.defaultMember' | 'identity.resolveApplication' | 'identity.resolveMember'; id: UInt }
   | { kind: 'identity.challengeApplication' | 'identity.defendApplication' | 'identity.defendMember'; id: UInt; evidenceHash: Hex }
@@ -87,13 +89,15 @@ const specifications: Record<Intent['kind'], Spec> = {
   'agreement.settle': { contract: 'Agreement', method: 'settleAction', abi: agreementAbi, fields: { actionId: 'uint' }, args: v => [BigInt(v.actionId)] },
   'agreement.close': { contract: 'Agreement', method: 'closeAction', abi: agreementAbi, fields: { actionId: 'uint' }, args: v => [BigInt(v.actionId)] },
   'agreement.evidence': { contract: 'Agreement', method: 'submitEvidence', abi: agreementAbi, fields: { actionId: 'uint', disputeId: 'uint', evidence: 'hex', finished: 'bool' }, args: v => [BigInt(v.disputeId), v.evidence, v.finished] },
-  'token.approve': { contract: 'Honey', method: 'approve', abi: erc20Abi, fields: { amount: 'uint', funding: 'text' }, args: (v, spenders) => [v.funding === 'conviction.stake' ? spenders.conviction : v.funding === 'keeper.stake' ? spenders.keeper : v.funding === 'identity.deposit' ? spenders.identityStake : v.funding === 'agreement.staking' ? spenders.agreementStake : spenders.collateral, BigInt(v.amount)] },
+  'token.approve': { contract: 'Honey', method: 'approve', abi: erc20Abi, fields: { amount: 'uint', funding: 'text' }, args: (v, spenders) => [v.funding === 'conviction.stake' ? spenders.conviction : v.funding === 'keeper.stake' ? spenders.keeper : v.funding === 'identity.deposit' ? spenders.identityStake : v.funding === 'identity.depositAndApply' ? spenders.identityManager : v.funding === 'agreement.staking' ? spenders.agreementStake : spenders.collateral, BigInt(v.amount)] },
   'token.swapApproval': { contract: 'SwapToken', method: 'approve', abi: erc20Abi, fields: { token: 'address', amount: 'uint' }, args: (v, spenders) => [spenders.swapRouter, BigInt(v.amount)] },
   'token.legacyApproval': { contract: 'SwapToken', method: 'approve', abi: erc20Abi, fields: { token: 'address', amount: 'uint' }, args: (v, spenders) => [spenders.legacySpender, BigInt(v.amount)] },
   'identity.fundFee': { contract: 'Honey', method: 'transfer', abi: erc20Abi, fields: { amount: 'uint' }, args: (v, spenders) => [spenders.identityArbitrator, BigInt(v.amount)] },
   'identity.deposit': { contract: 'IdentityStakeRegistry', method: 'deposit', abi: identityStakeAbi, fields: { amount: 'uint' }, args: v => [BigInt(v.amount)] },
   // Permission only: lets the verified IdentityRegistry lock the exact application bond from the deposit.
   'identity.approveManager': { contract: 'IdentityStakeRegistry', method: 'approveManager', abi: identityManagerAbi, fields: { amount: 'uint' }, args: (v, spenders) => [IDENTITY_BOND, spenders.identityManager, BigInt(v.amount)] },
+  'identity.approveAndApply': { contract: 'Honey', method: 'approveAndCall', abi: identityApproveAndCallAbi, fields: { amount: 'uint', evidenceHash: 'bytes32' }, args: (v, spenders) => [spenders.identityManager, BigInt(v.amount), v.evidenceHash] },
+  'identity.depositAndApply': { contract: 'IdentityRegistry', method: 'depositAndApply', abi: identityRegistryAbi, fields: { evidenceHash: 'bytes32' }, args: v => [v.evidenceHash] },
   'identity.apply': { contract: 'IdentityRegistry', method: 'applyForVerification', abi: identityRegistryAbi, fields: { evidenceHash: 'bytes32' }, args: v => [v.evidenceHash] },
   'identity.finalize': { contract: 'IdentityRegistry', method: 'finalizeApplication', abi: identityRegistryAbi, fields: { id: 'uint' }, args: v => [BigInt(v.id)] },
   'identity.defaultApplication': { contract: 'IdentityRegistry', method: 'claimApplicationDefault', abi: identityRegistryAbi, fields: { id: 'uint' }, args: v => [BigInt(v.id)] },
@@ -141,12 +145,13 @@ export function validateIntent(value: unknown): asserts value is Intent {
 export function buildIntent(value: unknown, spenders: ApprovalSpenders): { intent: Intent; contract: string; method: string; data: Hex } {
   validateIntent(value);
   const spec = specifications[value.kind];
-  const spender = value.kind !== 'token.approve' ? undefined : value.funding === 'conviction.stake' ? spenders.conviction : value.funding === 'keeper.stake' ? spenders.keeper : value.funding === 'identity.deposit' ? spenders.identityStake : value.funding === 'agreement.staking' ? spenders.agreementStake : spenders.collateral;
-  if (value.kind === 'token.approve' && (!['conviction.stake', 'keeper.stake', 'agreement.collateral', 'agreement.staking', 'identity.deposit'].includes(value.funding as string) || !spender || !isAddress(spender) || spender.toLowerCase() === zeroAddress || BigInt(value.amount as string) === (1n << 256n) - 1n)) throw new Error('Approval requires an exact amount and pinned collateral contract.');
+  const spender = value.kind !== 'token.approve' ? undefined : value.funding === 'conviction.stake' ? spenders.conviction : value.funding === 'keeper.stake' ? spenders.keeper : value.funding === 'identity.deposit' ? spenders.identityStake : value.funding === 'identity.depositAndApply' ? spenders.identityManager : value.funding === 'agreement.staking' ? spenders.agreementStake : spenders.collateral;
+  if (value.kind === 'token.approve' && (!['conviction.stake', 'keeper.stake', 'agreement.collateral', 'agreement.staking', 'identity.deposit', 'identity.depositAndApply'].includes(value.funding as string) || !spender || !isAddress(spender) || spender.toLowerCase() === zeroAddress || BigInt(value.amount as string) === (1n << 256n) - 1n)) throw new Error('Approval requires an exact amount and pinned collateral contract.');
   if (value.kind === 'agreement.approveAndStake' && (!spenders.agreementStake || !isAddress(spenders.agreementStake) || spenders.agreementStake.toLowerCase() === zeroAddress || BigInt(value.amount) === 0n || BigInt(value.amount) === (1n << 256n) - 1n)) throw new Error('Agreement deposit requires an exact amount and pinned staking contract.');
   if ((value.kind === 'agreement.allowCollateralManager' || value.kind === 'agreement.increaseCollateralAllowance') && (!spenders.collateral || !isAddress(spenders.collateral) || spenders.collateral.toLowerCase() === zeroAddress)) throw new Error('Agreement manager is not pinned.');
   if (value.kind === 'identity.fundFee' && (!spenders.identityArbitrator || !isAddress(spenders.identityArbitrator) || spenders.identityArbitrator.toLowerCase() === zeroAddress)) throw new Error('Identity fee destination is not pinned.');
   if (value.kind === 'identity.approveManager' && (!spenders.identityManager || !isAddress(spenders.identityManager) || spenders.identityManager.toLowerCase() === zeroAddress || BigInt(value.amount) === 0n || BigInt(value.amount) === (1n << 256n) - 1n)) throw new Error('Identity bond permission requires an exact amount and the pinned identity registry.');
+  if (value.kind === 'identity.approveAndApply' && (!spenders.identityManager || !isAddress(spenders.identityManager) || spenders.identityManager.toLowerCase() === zeroAddress || BigInt(value.amount) === 0n || BigInt(value.amount) === (1n << 256n) - 1n)) throw new Error('Identity application requires an exact amount and the pinned identity registry.');
   if (value.kind === 'token.swapApproval' && (!spenders.swapRouter || !isAddress(spenders.swapRouter) || BigInt(value.amount) === (1n << 256n) - 1n)) throw new Error('Swap approval requires an exact amount and a pinned router.');
   if (value.kind === 'token.legacyApproval' && (!spenders.legacySpender || !isAddress(spenders.legacySpender) || BigInt(value.amount) === (1n << 256n) - 1n)) throw new Error('Keeper approval requires an exact amount and a pinned spender.');
   if (value.kind === 'legacyKeeper.stake' && value.data !== '0x') throw new Error('The data field only supports 0x. Example: {"kind":"legacyKeeper.stake","keeper":"0x0000000000000000000000000000000000000001","amount":"1","data":"0x"}.');

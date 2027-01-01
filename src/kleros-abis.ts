@@ -67,8 +67,14 @@ export const adapterAbi = parseAbi([
   'function honey() view returns (address)',
   'function agreement() view returns (address)',
   'function agreementDisputeByCore(uint256) view returns (uint256)',
+  'function AUTO_RESOLVE_GAS_RESERVE() view returns (uint256)',
   'function getDisputeFees() view returns (address recipient, address token, uint256 amount)',
   'function disputes(uint256) view returns (uint256 coreId,uint256 agreementRuling,bool exists,bool finalised)'
+]);
+export const adapterEventsAbi = parseAbi([
+  'event RulingReceived(uint256 indexed disputeId,uint256 indexed coreId,uint256 klerosRuling,uint256 agreementRuling)',
+  'event AgreementAutoResolved(uint256 indexed disputeId,uint256 indexed coreId)',
+  'event AgreementAutoResolveFailed(uint256 indexed disputeId,uint256 indexed coreId,bytes reason)'
 ]);
 
 export const courtParamsEnd = '0x4e487b71' + '32'.padStart(64, '0');
